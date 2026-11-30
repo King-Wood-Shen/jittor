@@ -207,7 +207,7 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
         "--expt-relaxed-constexpr",
         "--expt-extended-lambda",
-        "--use_fast_math",
+        "-DUNFUSE_FMA",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
     ]

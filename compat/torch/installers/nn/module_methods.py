@@ -1,5 +1,6 @@
 from ...fidelity import register_api_bindings
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+from jittor._runtime.core_api import _output_requires_grad
 import collections as _collections
 from collections.abc import MutableMapping as _MutableMapping
 import functools as _functools
@@ -159,6 +160,65 @@ def _standard_rms_norm(self, args, kwargs):
     pytorch_order = _acl_bfloat16_rms_norm(value, weight, epsilon)
     if pytorch_order is not None:
         return pytorch_order
+    if (
+        jt.flags.use_cuda
+        and _jittor_dtype_name(value.dtype) == "bfloat16"
+        and _jittor_dtype_name(weight.dtype) == "bfloat16"
+        and not _output_requires_grad(value, weight)
+    ):
+        value_f32 = value.cast("float32")
+        width = value.shape[-1]
+        rows = value.numel() // width
+        # Match the vectorized FP32 mean used by CUDA Torch for aligned
+        # rows of this size. Reassociation can change the following BF16
+        # rounding even when the FP64 mean is more accurate.
+        if rows >= 16 and 128 <= width <= 4096 and width % 128 == 0:
+            flat = value_f32.reshape((rows, width)).contiguous()
+            variance = jt.code(
+                [rows], "float32", [flat],
+                cuda_src=r"""
+__global__ static void torch_rms_row_mean(@ARGS_DEF) {
+    @PRECALC
+    const int row = blockIdx.x;
+    const int lane = threadIdx.x;
+    float partial[4] = {};
+    for (int col = lane * 4; col < in0_shape1; col += 128) {
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const float x = @in0(row, col + i);
+            partial[i] = __fadd_rn(partial[i], __fmul_rn(x, x));
+        }
+    }
+    float total = partial[0];
+    #pragma unroll
+    for (int i = 1; i < 4; ++i) total = __fadd_rn(total, partial[i]);
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        total = __fadd_rn(total, __shfl_down_sync(0xffffffff, total, offset));
+    }
+    if (lane == 0)
+        @out0(row) = __fmul_rn(total, __fdiv_rn(1.0f, float(in0_shape1)));
+}
+torch_rms_row_mean<<<out0_shape0, 32>>>(@ARGS);
+""",
+            ).reshape((*value.shape[:-1], 1))
+        else:
+            value_f64 = value.cast("float64")
+            variance = ((value_f64 * value_f64).sum(-1, keepdims=True)
+                        / width).cast("float32")
+        shifted = (variance + epsilon).reshape((-1,))
+        inverse = jt.code(
+            [shifted.shape[0]], shifted.dtype, [shifted],
+            cuda_src=r"""
+__global__ static void torch_rms_rsqrt(@ARGS_DEF) {
+    @PRECALC
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < out0_shape0) @out0(i) = __frsqrt_rn(@in0(i));
+}
+torch_rms_rsqrt<<<(out0_shape0 + 255) / 256, 256>>>(@ARGS);
+""",
+        ).reshape(variance.shape)
+        normalized = (value_f32 * inverse).cast(value.dtype)
+        return weight * normalized
     training_backend = (
         _backend_hooks.rms_norm_training_cuda or _rms_norm_training_cuda)
     fast = training_backend(value, weight, epsilon)
