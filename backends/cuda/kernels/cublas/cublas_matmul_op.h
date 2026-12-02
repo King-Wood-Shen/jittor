@@ -23,6 +23,7 @@ struct CublasMatmulOp : Op {
     CublasMatmulOp(Var* a, Var* b, bool trans_a, bool trans_b, bool fp32_output=false);
     
     const char* name() const override { return "cublas_matmul"; }
+    vector<Var*> backward_operands() override;
     VarPtr grad(Var* out, Var* dout, Var* v, int v_index) override;
     void infer_shape() override;
     DECLARE_jit_run;

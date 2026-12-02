@@ -146,7 +146,7 @@ MIGRATED_GETITEM_SHAPE_BOUNDARIES = {
 
 MIGRATED_PY_CONVERTER_USER_BOUNDARIES = {
     # 1 bool-slice input + 3 on the value Function.grad hands back.
-    "src/bindings/pyjt/py_converter.h": 4,
+    "src/bindings/pyjt/py_converter.h": 5,
 }
 
 MIGRATED_DEVICE_COPY_USER_BOUNDARIES = {
@@ -195,7 +195,7 @@ MIGRATED_UNARY_OP_USER_BOUNDARIES = {
     # 4 since 2026-10-26: the internal `imag`/`as_imag` unaries behind
     # `Var.imag` refuse a dtype they have no kernel for in the same way. See
     # tests/type/test_complex64_native.py.
-    "src/ops/unary_op.cc": 4,
+    "src/ops/unary_op.cc": 5,
 }
 
 MIGRATED_CURAND_USER_BOUNDARIES = {

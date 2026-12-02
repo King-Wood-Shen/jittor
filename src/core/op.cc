@@ -8,6 +8,7 @@
 
 #include "core/node.h"
 #include "core/op.h"
+#include "ops/composite/tape_op.h"
 #include <algorithm>
 #include <unordered_set>
 #include "core/var.h"
@@ -29,7 +30,7 @@
 
 namespace jittor {
 
-DECLARE_FLAG(bool, no_grad);
+DECLARE_RUNTIME_FLAG(bool, no_grad);
 
 DECLARE_FLAG(string, cache_path);
 
@@ -223,6 +224,31 @@ VarPtr Op::duplicate() {
     return nullptr;
 }
 
+void Op::pack_backward_operands(const SavedValuePack& pack) {
+    if (packed_backward_operands) return;
+    const auto operands = backward_operands();
+    if (operands.empty()) return;
+    auto packed = std::make_unique<vector<std::shared_ptr<GradCallback>>>();
+    packed->reserve(operands.size());
+    for (Var* operand : operands)
+        packed->push_back(operand ? pack.func(operand) : nullptr);
+    packed_backward_operands = move(packed);
+}
+
+VarPtr Op::restore_backward_operand(uint index, Var* original) {
+    if (!packed_backward_operands) return original;
+    auto callback = packed_backward_operands->at(index);
+    if (!callback) return original;
+    VarPtr restored;
+    callback->func(0, nullptr, 1, &restored);
+    USER_CHECK(restored && restored->shape == original->shape
+        && restored->dtype() == original->dtype()
+        && restored->placement == original->placement
+        && restored->device_id == original->device_id)
+        << "Saved-value hook returned an incompatible operand";
+    return restored;
+}
+
 VarPtr Op::grad(Var* out, Var* dout, Var* v, int v_index) {
     LOGw << "Grad of" << name() << "return zeros";
     return nullptr;
@@ -403,7 +429,7 @@ void Op::init() {
         set_flag(OpFlags::_requires_grad_snapshot);
         for (Var* v : inputs()) {
             v->refresh_alias_requires_grad();
-            if (!no_grad && !is_stop_grad()) v->check_alias_history();
+            if (!runtime_flag_no_grad() && !is_stop_grad()) v->check_alias_history();
             bool disabled = v->flag(VarFlags::_requires_grad_disabled);
             has_disabled_input |= disabled;
             has_unrecorded_view_input |= v->flag(VarFlags::_unrecorded_view);

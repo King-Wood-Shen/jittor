@@ -231,7 +231,7 @@ Example::
 def _output_requires_grad(*values):
     """Whether an op built from ``values`` must preserve an autograd path.
 
-    Process-wide grad mode is only half of that decision.  Outside a
+    Thread-local grad mode is only half of that decision.  Outside a
     ``no_grad`` scope an operation whose tensor inputs are all stopped still
     produces a stopped output, so inference-only fused kernels are safe for
     it.  Containers are accepted because stack/cache dispatchers receive

@@ -21,6 +21,7 @@ namespace jittor {
 
 struct VarHolder;
 struct GradCallback;
+struct SavedValuePack;
 // A caller with a successful device-synchronous receipt may publish the
 // existing bytes through an inputless, finished storage owner. No sync here.
 VarPtr ready_storage_alias(VarHolder* source);
@@ -554,6 +555,8 @@ struct VarHolder {
 
     // @pyjt(_set_grad_hook)
     void set_grad_hook(GradCallback&& callback);
+    // @pyjt(_set_saved_value_restore)
+    void set_saved_value_restore(GradCallback&& callback);
     // @pyjt(_clear_grad_hook)
     void clear_grad_hook();
     // GC may follow the native callback only when its single holder is also
@@ -1086,6 +1089,11 @@ int preserve_step_readers(const vector<VarHolder*>& storages);
 
 // Called after a complete VarHolder has crossed into a Python object.
 void schedule_pending_from_python(VarHolder* holder);
+
+// @pyjt(_push_native_saved_value_hook)
+void push_native_saved_value_hook(SavedValuePack&& callback);
+// @pyjt(_pop_native_saved_value_hook)
+void pop_native_saved_value_hook();
 
 // Start this Var's pending subgraph without a device synchronization.
 // @pyjt(submit_pending)

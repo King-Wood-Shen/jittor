@@ -59,6 +59,13 @@ CublasMatmulOp::CublasMatmulOp(Var* a, Var* b, bool trans_a, bool trans_b, bool 
     c = create_output(nullptr, fp32_output ? ns_float32 : dtype);
 }
 
+vector<Var*> CublasMatmulOp::backward_operands() {
+    auto receives_grad = [](Var* input) {
+        return !input->is_stop_grad() && !input->flag(VarFlags::_requires_grad_disabled);
+    };
+    return {receives_grad(b) ? a : nullptr, receives_grad(a) ? b : nullptr};
+}
+
 VarPtr CublasMatmulOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     // c = op(a) @ op(b). Return gradients in the original, pre-transpose
     // layouts so explicit cuBLAS fast paths remain differentiable.
@@ -74,7 +81,9 @@ VarPtr CublasMatmulOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     // the one the elementwise multiply's grad already follows
     // (ops/binary_op.cc). Conjugation commutes with transposition, so the
     // branches below stay as they are with the other operand conjugated.
-    Var* other = v_index == 0 ? b : a;
+    auto saved = v_index == 0 ? restore_backward_operand(1, b)
+                              : restore_backward_operand(0, a);
+    Var* other = saved.ptr;
     VarPtr other_conj;
     if (other->dtype().is_complex()) {
         other_conj = make_unary(other, ns_conj);

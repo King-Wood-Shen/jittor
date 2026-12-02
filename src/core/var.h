@@ -68,6 +68,7 @@ struct Var : Node {
     // Tensor hooks act on the complete gradient of this node, including
     // when the node itself is a requested differentiation target.
     std::shared_ptr<GradCallback> grad_hook;
+    std::shared_ptr<GradCallback> saved_value_restore;
     std::shared_ptr<AutogradAliasState> autograd_alias;
     // A .data storage replacement may change visible shape without changing
     // the recorded producer/accumulator's gradient contract. Allocated only

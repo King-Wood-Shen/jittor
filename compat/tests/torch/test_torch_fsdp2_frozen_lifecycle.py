@@ -97,3 +97,32 @@ def test_mixed_precision_collective_dtype_and_master_shards(flat, explicit_reduc
         np.testing.assert_array_equal(grads[1].numpy(), [1., 2.])
     else:
         assert grads[0] is None
+
+
+@pytest.mark.parametrize(
+    ("parameters", "expected"),
+    [
+        (([1, 2, 3], [], [4, 5, 6, 7]), ([1, 2, 3], [4, 5, 6], [7, 0, 0])),
+        (([1],), ([1], [0], [0])),
+        (([], []), ([], [], [])),
+    ],
+)
+def test_initial_flat_shard_owns_rank_local_storage(parameters, expected):
+    import torch
+    from jittor.compat.fsdp2 import common
+    from jittor.distributed.fsdp.storage import _initial_flat_local_shard
+
+    originals = tuple(torch.tensor(values, dtype=torch.float32, requires_grad=True)
+                      for values in parameters)
+    state = SimpleNamespace(frontend_type=torch.Tensor)
+    for rank, values in enumerate(expected):
+        with common._frontend_scope(state):
+            shard = _initial_flat_local_shard(common, originals, rank, len(values))
+        assert shard.tolist() == values
+        assert not shard.requires_grad
+        if values:
+            assert all(shard.data_ptr() != source.data_ptr()
+                       for source in originals if source.numel())
+            shard.fill_(-1)
+        assert [source.tolist() for source in originals] == list(parameters)
+        assert all(source.requires_grad for source in originals)

@@ -1420,12 +1420,14 @@ def _api_mp_reductions_rebuild_tensor(*a, **k):
     return a[0] if a else None
 
 
-def _api_g__C__autograd__push_saved_tensors_default_hooks(*a, **k):
-    return None
+def _api_g__C__autograd__push_saved_tensors_default_hooks(pack, unpack):
+    from ...autograd import push_saved_tensor_hooks
+    push_saved_tensor_hooks(pack, unpack)
 
 
-def _api_g__C__autograd__pop_saved_tensors_default_hooks(*a, **k):
-    return None
+def _api_g__C__autograd__pop_saved_tensors_default_hooks():
+    from ...autograd import pop_saved_tensor_hooks
+    pop_saved_tensor_hooks()
 
 
 class _CudnnFlags:

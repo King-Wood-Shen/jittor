@@ -6,6 +6,7 @@ owns the actual partition, materialization and lifetime calculations.
 
 import jittor as jt
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+from jittor._core.var import placement_scope_like
 
 
 def _parameter_requires_grad(param):
@@ -18,9 +19,42 @@ def _parameter_requires_grad(param):
 
 def _materialize_initial_shard(shard):
     """Own only a rank-local copy, not the sliced full parameter storage."""
-    shard = jt.Var.copy(shard).stop_grad()
-    shard.sync()
-    return shard
+    with placement_scope_like(shard):
+        owned = jt.empty(shard.shape, dtype=shard.dtype).stop_grad()
+    owned.sync()
+    if owned.numel():
+        owned._copy_into(shard)
+    return owned
+
+
+def _initial_flat_local_shard(common, parameters, rank, shard_numel):
+    """Write this rank's interval directly into its final allocation."""
+    start = rank * shard_numel
+    end = start + shard_numel
+    with jt.no_grad():
+        with placement_scope_like(parameters[0]):
+            shard = jt.empty((shard_numel,), dtype=parameters[0].dtype).stop_grad()
+        offset = 0
+        for param in parameters:
+            next_offset = offset + common._param_numel(param)
+            local_start = max(start, offset)
+            local_end = min(end, next_offset)
+            if local_start < local_end:
+                count = local_end - local_start
+                source = common._slice_flat(
+                    common._flatten_var(param), local_start - offset, count)
+                destination = common._slice_flat(shard, local_start - start, count)
+                destination._copy_into(source)
+            offset = next_offset
+            if offset >= end:
+                break
+        padding_start = max(start, min(offset, end))
+        if padding_start < end:
+            padding = end - padding_start
+            destination = common._slice_flat(shard, padding_start - start, padding)
+            destination._copy_into(common._zeros_like_shape(shard, (padding,)))
+        shard.sync()
+        return shard
 
 
 def _flat_local_overlap(state, entry):
@@ -285,14 +319,8 @@ def _init_true_fsdp_state_impl(module, state, params, *, world_size, rank, flat,
     if flat and params and len({_jittor_dtype_name(param.dtype) for _, _, _, param in params}) == 1:
         flat_shard_numel = common._ceil_div(total_numel, ws)
         flat_padded_numel = flat_shard_numel * ws
-        flat_full = common._pad_flat(
-            jt.concat([common._flatten_var(param) for _, _, _, param in params], dim=0),
-            flat_padded_numel,
-        )
-        # A basic slice is a view: sync alone does not shrink its allocation
-        # or release the full parameter. Own only this rank's storage.
-        flat_shard = _materialize_initial_shard(
-            common._slice_flat(flat_full, rank * flat_shard_numel, flat_shard_numel)
+        flat_shard = _initial_flat_local_shard(
+            common, [param for _, _, _, param in params], rank, flat_shard_numel
         )
         offset = 0
         for name, owner, attr, param in params:

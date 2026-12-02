@@ -24,6 +24,7 @@ struct UnaryOp : Op {
     static VarPtr forward_before_construct(Var* x, NanoString op);
     
     const char* name() const override { return "unary"; }
+    bool saves_output_for_backward() const;
     VarPtr grad(Var* out, Var* dout, Var* v, int v_index) override;
     void infer_shape() override;
     void run() override;

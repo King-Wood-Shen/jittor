@@ -609,7 +609,12 @@ class _Storage:
     def __init__(self, var):
         self._var = var
     def data_ptr(self):
-        return id(self._var)
+        var = self._var
+        if not var.numel():
+            return 0
+        _owner.jt.graph_replay_barrier("Storage.data_ptr exposes its allocation")
+        address = int(var._storage_address)
+        return address - int(var._storage_offset()) * _storage_dsize(var)
     def size(self):
         return int(self._var.numel())
     def nbytes(self):

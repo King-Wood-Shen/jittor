@@ -39,6 +39,15 @@ struct GradCallback {
     void operator =(GradCallback&& other) { this->~GradCallback(); new (this) GradCallback(move(other)); }
 };
 
+// A forward pack call returns the callback that can later restore the value.
+struct SavedValuePack {
+    using Restore = GradCallback;
+    using Var = jittor::Var;
+    using VarHolder = jittor::VarHolder;
+    std::function<std::shared_ptr<Restore>(Var*)> func;
+    std::shared_ptr<void> owner;
+};
+
 struct TapeOp final : Op {
     TapeOp(Var* x);
     

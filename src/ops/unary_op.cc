@@ -8,6 +8,7 @@
 #include "type/cpu_math.h"
 #include "core/var.h"
 #include "ops/unary_op.h"
+#include "ops/composite/tape_op.h"
 #include "ops/layout_propagation.h"
 #include "ops/op_register.h"
 #include "ops/composite/array_op.h"
@@ -1019,6 +1020,23 @@ UnaryOp::UnaryOp(Var* x, NanoString op) : x(x) {
     }
 }
 
+bool UnaryOp::saves_output_for_backward() const {
+    return ns == ns_tanh || ns == ns_exp || ns == ns_sqrt || ns == ns_sigmoid;
+}
+
+static VarPtr restore_unary_output(Var* output) {
+    auto callback = output->saved_value_restore;
+    if (!callback) return output;
+    VarPtr restored;
+    callback->func(0, nullptr, 1, &restored);
+    USER_CHECK(restored && restored->shape == output->shape
+        && restored->dtype() == output->dtype()
+        && restored->placement == output->placement
+        && restored->device_id == output->device_id)
+        << "Unary saved-value hook returned an incompatible tensor";
+    return restored;
+}
+
 VarPtr UnaryOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     if (layout_value && v_index >= 1) return nullptr;
     if (x->dtype().is_complex()) {
@@ -1046,11 +1064,11 @@ VarPtr UnaryOp::grad(Var* out, Var* dout, Var* v, int v_index) {
         }
         // holomorphic unaries: grad = dout * conj(f'(z))  (verified vs real torch 2.12)
         if (ns == ns_exp)   // f' = exp(z) = out
-            return make_binary(dout, make_unary(out, ns_conj), ns_multiply);
+            return make_binary(dout, make_unary(restore_unary_output(out), ns_conj), ns_multiply);
         if (ns == ns_log)   // f' = 1/z  ->  dout / conj(z)
             return make_binary(dout, make_unary(x, ns_conj), ns_divide);
         if (ns == ns_sqrt) {  // f' = 1/(2 sqrt z)  ->  dout / (2 conj(out))
-            auto c = make_unary(out, ns_conj);
+            auto c = make_unary(restore_unary_output(out), ns_conj);
             auto two = make_number(2, dout);
             return make_binary(dout, make_binary(c, two, ns_multiply), ns_divide);
         }
@@ -1098,10 +1116,10 @@ VarPtr UnaryOp::grad(Var* out, Var* dout, Var* v, int v_index) {
         return make_binary(dout, denominator, ns_divide);
     }
     if (ns == ns_exp)
-        return make_binary(dout, y, ns_multiply);
+        return make_binary(dout, restore_unary_output(out), ns_multiply);
     if (ns == ns_sqrt){
         auto two = make_number(2, x);
-        auto twoy = make_binary(two, y, ns_multiply);
+        auto twoy = make_binary(two, restore_unary_output(out), ns_multiply);
         return make_binary(dout, twoy, ns_divide);
     }
     // dsin(x) = cos(x)
@@ -1155,7 +1173,8 @@ VarPtr UnaryOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     if (ns == ns_tanh) {
         bool low_precision = x->dtype() == ns_float16 || x->dtype() == ns_bfloat16;
         bool promote = low_precision && execution_backend() == BackendId::Cpu;
-        VarPtr value = promote ? make_unary(out, ns_float32) : VarPtr(out);
+        auto saved = restore_unary_output(out);
+        VarPtr value = promote ? make_unary(saved, ns_float32) : move(saved);
         VarPtr incoming = promote ? make_unary(dout, ns_float32) : VarPtr(dout);
         auto square = make_binary(value, value, ns_multiply);
         auto factor = make_binary(make_number(1, value), square, ns_subtract);
@@ -1196,18 +1215,19 @@ VarPtr UnaryOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     }
     // dsigmoid(x) = sigmoid(x) - sigmoid(x)^2
     if (ns == ns_sigmoid) {
+        auto saved = restore_unary_output(out);
         if (x->dtype() == ns_float32 || x->dtype() == ns_float64) {
             // Preserve the rounded-output ATen order in strict kernels:
             // dout * (1 - out) * out. Subtracting a rounded out*out from
             // out loses relative precision near positive saturation.
-            auto one = make_number(1, out);
-            auto r = make_binary(one, out, ns_subtract);
+            auto one = make_number(1, saved);
+            auto r = make_binary(one, saved, ns_subtract);
             r = make_binary(dout, r, ns_multiply);
-            return make_binary(r, out, ns_multiply);
+            return make_binary(r, saved, ns_multiply);
         }
         // Lower-precision paths are left unchanged by this FP32/FP64 fix.
-        auto r = make_binary(out, out, ns_multiply);
-        r = make_binary(out, r, ns_subtract);
+        auto r = make_binary(saved, saved, ns_multiply);
+        r = make_binary(saved, r, ns_subtract);
         return make_binary(dout, r, ns_multiply);
     }
     // derf(x) = e^(-x^2)*2/sqrt(pi)

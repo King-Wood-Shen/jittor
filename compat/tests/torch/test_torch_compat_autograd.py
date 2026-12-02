@@ -480,3 +480,46 @@ class TestHigherOrder(Base):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestSavedTensorHooks(Base):
+    def test_tanh_hooks_restore_saved_value_after_scope_exit(self):
+        @both_devices
+        def run(device):
+            with jt.runtime.scope(backend_fallback="error"):
+                self._check_tanh_hooks(device)
+
+    def _check_tanh_hooks(self, device):
+        for private in (False, True):
+            with self.subTest(device=device, private=private):
+                events = []
+
+                def pack(value):
+                    backup = value.to("cpu", copy=True)
+                    backup.sync()
+                    self.assertEqual(backup.location(), "cpu")
+                    events.append("pack")
+                    return backup, value.device
+
+                def unpack(payload):
+                    backup, original_device = payload
+                    restored = backup.to(original_device)
+                    restored.sync()
+                    self.assertEqual(restored.location(), "cpu" if device == "cpu" else "device")
+                    events.append("unpack")
+                    return restored
+
+                x = torch.tensor([0.25, 0.5, 0.75], device=device, requires_grad=True)
+                if private:
+                    torch._C._autograd._push_saved_tensors_default_hooks(pack, unpack)
+                    try:
+                        output = x.tanh()
+                    finally:
+                        torch._C._autograd._pop_saved_tensors_default_hooks()
+                else:
+                    with torch.autograd.graph.saved_tensors_hooks(pack, unpack):
+                        output = x.tanh()
+                self.assertEqual(events, ["pack"])
+                gradient, = torch.autograd.grad(output.sum(), x)
+                self.ac(gradient.detach().cpu().numpy(), 1 - np.tanh([0.25, 0.5, 0.75]) ** 2)
+                self.assertEqual(events, ["pack", "unpack"])

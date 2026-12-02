@@ -35,11 +35,50 @@ def _state():
     return get_install_context(jt).state["autograd_api"]
 
 
+_saved_tensor_hook_stack = ContextVar("torch_saved_tensor_hook_stack", default=())
+
+
+def push_saved_tensor_hooks(pack, unpack):
+    if not callable(pack) or not callable(unpack):
+        raise TypeError("saved tensor pack and unpack hooks must be callable")
+    def save_native_value(tensor):
+        payload = pack(tensor.detach())
+        return lambda: (unpack(payload),)
+
+    # The native callback converter captures the active Tensor frontend.
+    # A graph hook scope is commonly opened outside an operator dispatch.
+    import torch
+    from .frontend import tensor_frontend
+    with tensor_frontend(torch.Tensor):
+        jt.core._push_native_saved_value_hook(save_native_value)
+    _saved_tensor_hook_stack.set((*_saved_tensor_hook_stack.get(), (pack, unpack)))
+
+
+def pop_saved_tensor_hooks():
+    stack = _saved_tensor_hook_stack.get()
+    if not stack:
+        raise RuntimeError("no saved tensor hook context to exit")
+    jt.core._pop_native_saved_value_hook()
+    _saved_tensor_hook_stack.set(stack[:-1])
+
+
 def save_for_backward(self, *tensors):
     # Forward receives native input tapes. Saving a direct input must retain
     # the caller's gradient edge so a differentiable backward can reach it.
     origins = getattr(self, "_torch_saved_input_origins", {})
-    self._saved_tensors = tuple(origins.get(id(t), t) for t in tensors)
+    saved = tuple(origins.get(id(t), t) for t in tensors)
+    hooks = _saved_tensor_hook_stack.get()
+    if hooks:
+        pack, unpack = hooks[-1]
+        self._saved_packed_tensors = (
+            unpack,
+            tuple(None if t is None else (pack(t.detach()),) for t in saved),
+        )
+        self._saved_tensors = ()
+        self._saved_versions = ()
+        return
+    self.__dict__.pop("_saved_packed_tensors", None)
+    self._saved_tensors = saved
     # Keep the existing holder-rebinding guard on the tensors actually saved.
     # Forward intermediates retain their own identity and history.
     self._saved_versions = tuple(
@@ -48,6 +87,13 @@ def save_for_backward(self, *tensors):
 
 
 def _saved_tensors(self):
+    packed = getattr(self, "_saved_packed_tensors", None)
+    if packed is not None:
+        unpack, values = packed
+        restored = tuple(None if value is None else unpack(value[0]) for value in values)
+        if any(value is not None and not isinstance(value, jt.Var) for value in restored):
+            raise TypeError("saved tensor unpack hook must return a Tensor")
+        return restored
     saved = getattr(self, "_saved_tensors", ())
     versions = getattr(self, "_saved_versions", None)
     if versions:
@@ -370,15 +416,23 @@ class saved_tensors_hooks:
         self.unpack_hook = unpack_hook
 
     def __enter__(self):
+        push_saved_tensor_hooks(self.pack_hook, self.unpack_hook)
         return self
 
     def __exit__(self, *args):
+        pop_saved_tensor_hooks()
         return False
 
 
 class save_on_cpu(saved_tensors_hooks):
     def __init__(self, pin_memory=False, device_type="cuda"):
         super().__init__(None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 def _normalize_index(idx):

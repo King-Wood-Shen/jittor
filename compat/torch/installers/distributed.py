@@ -602,9 +602,21 @@ def _broadcast(tensor, src=0, group=None, async_op=False, group_src=None):
     root = int(src if group_src is None else
                _api_dist_get_global_rank(group, group_src))
     if size > 1:
-        result = (_process_group.broadcast(tensor, src=root, group=group)
-                  if group is not None else tensor.mpi_broadcast(root))
-        _copy_tensor(tensor, result)
+        if group is not None and tensor._storage_is_contiguous() and tensor.nbytes > 64 * 1024**2:
+            # The native collective is out of place. Bound its scratch space
+            # for large Torch broadcasts, which must preserve input storage.
+            with jt.no_grad():
+                flat = tensor.reshape((-1,))
+                chunk = (32 * 1024**2) // tensor.element_size()
+                for offset in range(0, int(flat.numel()), chunk):
+                    target = flat[offset:offset + chunk]
+                    result = _process_group.broadcast(target, src=root, group=group)
+                    target._copy_into(result)
+                    target.sync()
+        else:
+            result = (_process_group.broadcast(tensor, src=root, group=group)
+                      if group is not None else tensor.mpi_broadcast(root))
+            _copy_tensor(tensor, result)
     return _collective_result(tensor, async_op, issued=size > 1)
 
 

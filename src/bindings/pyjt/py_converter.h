@@ -1183,6 +1183,37 @@ DEF_IS(GradCallback, T) from_py_object(PyObject* obj) {
     return func;
 }
 
+struct SavedValuePack;
+
+DEF_IS(SavedValuePack, bool) is_type(PyObject* obj) {
+    return PyCallable_Check(obj);
+}
+
+DEF_IS(SavedValuePack, T) from_py_object(PyObject* obj) {
+    PyObjHolder frontend_owner(current_tensor_frontend_type());
+    auto* frontend_type = reinterpret_cast<PyTypeObject*>(frontend_owner.obj);
+    Py_INCREF(obj);
+    T callback;
+    callback.owner = std::shared_ptr<void>(obj, [frontend_type](void* callable) {
+        auto drop = [callable, frontend_type]() {
+            Py_DECREF(static_cast<PyObject*>(callable));
+            Py_DECREF(frontend_type);
+        };
+        if (!async_exec_defer_python_release(drop)) drop();
+    });
+    frontend_owner.release();
+    callback.func = [obj, frontend_type](typename T::Var* value) {
+        PyTensorFrontendScope scope(frontend_type);
+        PyObjHolder tensor(to_py_object(new typename T::VarHolder(value)));
+        PyObjHolder restore(PyObject_CallOneArg(obj, tensor.obj));
+        USER_CHECK(PyCallable_Check(restore.obj))
+            << "Saved-value pack must provide a restore callback";
+        return std::make_shared<typename T::Restore>(
+            from_py_object<typename T::Restore>(restore.obj));
+    };
+    return callback;
+}
+
 struct VarSlices;
 // Slice
 DEF_IS(VarSlices, bool) is_type(PyObject* obj) {

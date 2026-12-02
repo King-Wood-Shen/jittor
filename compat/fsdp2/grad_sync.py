@@ -294,11 +294,9 @@ def fill_fsdp_optimizer_grads_from_grad_map(optimizers, grad_by_id, *,
         for entry in state.true_fsdp_params:
             if not getattr(entry, "requires_grad", True):
                 local_used.append(False)
-                # Keep the full-gradient list aligned with the parameter
-                # entries. The zero is only a collective placeholder;
-                # ``local_used`` still prevents an optimizer update/state slot.
-                full_grads.append(common._zeros_like_shape(
-                    entry.shard, entry.shape, dtype=entry.dtype))
+                # Frozen entries require no collective on any rank.
+                # The flat reducer supplies its own padding where needed.
+                full_grads.append(None)
                 continue
             full = getattr(entry, "full_param", None)
             if full is not None:

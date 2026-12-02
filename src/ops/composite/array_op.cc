@@ -26,6 +26,8 @@ ArrayOp::ArrayOp(const void* ptr, NanoVector shape, NanoString dtype)
 
 ArrayOp::ArrayOp(ArrayArgs&& args) {
     output = create_output(args.shape, args.dtype);
+    // Empty arrays have no storage to allocate or transfer.
+    if (output->num == 0) return;
     NanoVector shape = output->shape;
     if (output->num == 1) {
         output->set_flag(VarFlags::_force_fuse);
@@ -109,6 +111,7 @@ void ArrayOp::jit_prepare(JK& jk) {
 }
 
 void ArrayOp::run() {
+    if (output->num == 0) return;
     if (inline_pending && !allocation.ptr) {
         // The output takes memory now: the allocation the constructor skipped.
         new (&allocation) Allocation(get_array_host_allocator(), output->size);

@@ -41,6 +41,8 @@ struct HostExecutionScope {
     HostExecutionScope(const HostExecutionScope&) = delete;
     HostExecutionScope& operator=(const HostExecutionScope&) = delete;
 };
+struct SavedValuePack;
+
 struct Op : Node {
     Float32PrecisionPolicy float32_precision;
     uint64 launch_origin = 0;
@@ -129,6 +131,11 @@ struct Op : Node {
     Op();
     ~Op();
     
+    void pack_backward_operands(const SavedValuePack& pack);
+    virtual vector<Var*> backward_operands() { return {}; }
+    VarPtr restore_backward_operand(uint index, Var* original);
+    std::unique_ptr<vector<std::shared_ptr<GradCallback>>> packed_backward_operands;
+
     virtual VarPtr grad(Var* out, Var* dout, Var* v, int v_index);
     virtual void grads(Var** douts, VarPtr* dins);
     virtual void infer_shape();
