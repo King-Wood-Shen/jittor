@@ -478,10 +478,6 @@ class TestHigherOrder(Base):
         both_devices(body)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class TestSavedTensorHooks(Base):
     def test_tanh_hooks_restore_saved_value_after_scope_exit(self):
         @both_devices
@@ -523,3 +519,7 @@ class TestSavedTensorHooks(Base):
                 gradient, = torch.autograd.grad(output.sum(), x)
                 self.ac(gradient.detach().cpu().numpy(), 1 - np.tanh([0.25, 0.5, 0.75]) ** 2)
                 self.assertEqual(events, ["pack", "unpack"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
