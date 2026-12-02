@@ -521,5 +521,38 @@ class TestSavedTensorHooks(Base):
                 self.assertEqual(events, ["pack", "unpack"])
 
 
+class TestThreadLocalGradMode(Base):
+    def test_worker_no_grad_does_not_disable_caller_autograd(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        @both_devices
+        def run(device):
+            entered = Event()
+            release = Event()
+
+            def worker():
+                self.assertTrue(torch.is_grad_enabled())
+                with torch.no_grad():
+                    self.assertFalse(torch.is_grad_enabled())
+                    entered.set()
+                    self.assertTrue(release.wait(30))
+                self.assertTrue(torch.is_grad_enabled())
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(worker)
+                try:
+                    self.assertTrue(entered.wait(15))
+                    self.assertTrue(torch.is_grad_enabled())
+                    value = torch.tensor([0.25, 0.5], device=device, requires_grad=True)
+                    result = value.tanh()
+                    self.assertTrue(result.requires_grad)
+                    gradient, = torch.autograd.grad(result.sum(), value)
+                    self.ac(gradient.detach().cpu().numpy(), 1 - np.tanh([0.25, 0.5]) ** 2)
+                finally:
+                    release.set()
+                future.result(timeout=15)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
