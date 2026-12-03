@@ -1970,7 +1970,9 @@ def _api_zero_batch(tensors):
 
 
 def _api_add(self, o, alpha=1):
-    return _ip(self, self + o * alpha, preserve_storage=True)
+    # torch add_ keeps the destination's dtype even when the RHS promotes the
+    # temporary result (for example, BF16 base weights plus FP32 LoRA deltas).
+    return _scaled_add_inplace(self, o, alpha)
 
 
 def _scaled_add_inplace(self, term, value):
