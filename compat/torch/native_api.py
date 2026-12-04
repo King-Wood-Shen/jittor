@@ -15,7 +15,8 @@ _NATIVE_NAMES = (
     "acos", "acosh", "arccos", "arccosh", "arcsin", "arcsinh", "arctan",
     "arctan2", "arctanh", "asin", "asinh", "atan", "atan2", "atanh",
     "atleast_1d", "atleast_2d", "atleast_3d", "baddbmm", "bitwise_and",
-    "bitwise_not", "bitwise_or", "bitwise_xor", "block_diag", "bmm",
+    "bitwise_not", "bitwise_or", "bitwise_right_shift", "bitwise_xor",
+    "block_diag", "bmm",
     "cartesian_prod", "ceil", "chunk", "cos", "cosh", "cross", "ctc_loss",
     "cummax", "cummin", "deg2rad", "detach", "diag", "digamma",
     "einsum", "erf", "erfinv", "exp", "expm1", "flatten", "flip",
@@ -119,6 +120,8 @@ def install(context):
         if name in vars(target):
             continue
         implementation = getattr(context.native_backend, name, None)
+        if name == "bitwise_right_shift" and not callable(implementation):
+            implementation = getattr(context.native_backend, "right_shift", None)
         if callable(implementation):
             delegates[name] = implementation
             api = _OPERATIONS[name]
