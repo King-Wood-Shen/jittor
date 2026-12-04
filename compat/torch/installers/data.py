@@ -403,6 +403,13 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
         self._num_workers = max(1, int(loader.num_workers or 0))
         prefetch = loader.prefetch_factor
         self._prefetch = max(1, int(prefetch if prefetch else 2))
+        # A single compatibility worker is a thread, unlike Torch's process
+        # worker. Its dataset may enter a native no_grad scope while the caller
+        # trains; native flags are shared across threads. Keep one batch in
+        # flight and request the next only after the caller asks for it.
+        self._defer_single_worker_prefetch = self._num_workers == 1
+        if self._defer_single_worker_prefetch:
+            self._prefetch = 1
         self._timeout = float(loader.timeout or 0) or None
         self._pending = _collections_data.deque()
         base_seed = 0
@@ -443,6 +450,8 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
             self._pending.append(self._pool.submit(self._fetch, batch_indices))
 
     def __next__(self):
+        if self._defer_single_worker_prefetch and not self._pending:
+            self._fill()
         if not self._pending:
             self._shutdown()
             raise StopIteration
@@ -454,7 +463,8 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
             raise RuntimeError(
                 "DataLoader timed out after %s seconds waiting for a "
                 "worker batch" % self._timeout)
-        self._fill()
+        if not self._defer_single_worker_prefetch:
+            self._fill()
         return batch
 
     def _shutdown(self):
