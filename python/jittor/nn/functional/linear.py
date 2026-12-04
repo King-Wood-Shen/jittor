@@ -1,5 +1,7 @@
 """Functional linear transformation."""
 
+import os
+
 import jittor as jt
 from jittor._runtime.dispatch import register_kernel, select_kernel
 from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import (
@@ -15,6 +17,17 @@ from .matrix import _bfloat16_matmul_accumulator, _check_matmul_shapes
 
 def linear(x, weight, bias=None):
     """Return ``x * weight.T`` with an optional bias."""
+    if (
+        bias is not None
+        and jt.flags.use_cuda
+        and os.environ.get("JT_CUDA_KERNEL_MATH") == "strict"
+        and compute_dtype_name(x, weight) == "bfloat16"
+    ):
+        # Torch's BF16 linear rounds this GEMM before the bias add for the
+        # frozen CUDA parity path.  The cuBLASLt bias epilogue keeps the FP32
+        # accumulator through the add and changes first-layer Q projections.
+        product = linear(x, weight)
+        return product + bias_for_compute_dtype(product, bias)
     if bias is not None:
         # cuBLASLt folds the bias into the GEMM's epilogue, which is the same
         # one-rounding order the bf16 accumulator below exists to preserve:
