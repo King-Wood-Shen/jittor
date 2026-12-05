@@ -249,19 +249,15 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
             # placement, so a run over a tensor that was placed explicitly
             # (MiniMax-H3 builds its sigma schedule with `device="cpu"`) mixed
             # two placements and `dispatch_context` rejected the concat.
-            # Keep each intermediate on the input device.  A CUDA process can
-            # call this on a CPU window index; ambient CUDA allocation would
-            # otherwise return a CUDA result for some grid shapes.
-            with placement_scope_like(flat):
-                leading = flat[:1] == flat[:1]
-                if n == 1:
-                    keep = leading
-                else:
-                    diff = flat[1:] != flat[:-1]
-                    keep = jt.concat([leading, diff], dim=0)
-                # group id of each input element = cumulative count of run-starts - 1
-                group = keep.int32().cumsum(0) - 1   # 0-based group index per element
-                out = flat[keep]
+            leading = flat[:1] == flat[:1]
+            if n == 1:
+                keep = leading
+            else:
+                diff = flat[1:] != flat[:-1]
+                keep = jt.concat([leading, diff], dim=0)
+            # group id of each input element = cumulative count of run-starts - 1
+            group = keep.int32().cumsum(0) - 1   # 0-based group index per element
+            out = flat[keep]
         ret = [out]
         if return_inverse:
             ret.append(group.int64() if n else group)
