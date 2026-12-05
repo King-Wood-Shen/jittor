@@ -77,4 +77,5 @@ def broadcast_to(input, shape):
     """Expand ``input`` to ``shape`` without copying, as Torch does."""
     from importlib import import_module as _import_module
     _owner = _import_module(__package__)
+    shape = tuple(int(s.item()) if isinstance(s, _owner.jt.Var) else int(s) for s in shape)
     return input.broadcast(shape)
