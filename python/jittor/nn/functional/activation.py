@@ -358,7 +358,10 @@ def silu(x, inplace=False):     # inplace: accepted for torch/mmcv compat, ignor
         dtype = x.dtype
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
             wide = x.float32()
-            return (wide * wide.sigmoid()).cast(dtype)
+            wide.sync()
+            sigmoid = wide.sigmoid()
+            sigmoid.sync()
+            return (wide * sigmoid).cast(dtype)
     return x * x.sigmoid()
 
 
