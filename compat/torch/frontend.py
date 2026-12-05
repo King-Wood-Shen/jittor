@@ -224,6 +224,12 @@ def frontend_factory(function, tensor_type):
 
 
 class _TensorMeta(type):
+    def __instancecheck__(cls, obj):
+        backend = vars(cls).get("_frontend_backend")
+        if backend is not None and isinstance(obj, backend.Var):
+            return True
+        return super().__instancecheck__(obj)
+
     def __call__(cls, *args, **kwargs):
         backend = vars(cls).get("_frontend_backend")
         if backend is None:
