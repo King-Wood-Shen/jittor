@@ -742,6 +742,13 @@ _pyint = (0).__class__
 
 
 def view(x, *shape):
+    # A Torch tensor can become a native Var after a host transfer. Keep the
+    # byte-reinterpretation overload available on that base type as well.
+    if len(shape) == 1 and type(shape[0]).__name__ == "dtype":
+        from jittor.compat.torch.types import dtype as TorchDtype
+        if isinstance(shape[0], TorchDtype):
+            from jittor.compat.torch.installers.tensor.shape_api import _bitcast
+            return _bitcast(x, shape[0])
     # A contiguous plain Var to a shape of exact ints is built natively
     # (`_fast_view`, src/bindings/pyjt/py_compat_fast.h): the reshape below and
     # its storage-view record, without these frames. It answers None for
