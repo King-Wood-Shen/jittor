@@ -285,8 +285,16 @@ class _TensorMeta(type):
 
 
 def make_tensor_type(backend):
-    """Create the installation's real type without writing to native Var."""
+    """Create the installation's Tensor type and bridge native Var predicates."""
     from .tensor_object_state import tensor_object_properties
+    from .installers.tensor.method_api import _api_is_cpu, _api_is_floating_point
+
+    # HF processors can return native Vars. The Torch Tensor isinstance hook
+    # accepts them, so vLLM's postprocessor needs these predicates too.
+    if not hasattr(backend.Var, "is_floating_point"):
+        backend.Var.is_floating_point = _api_is_floating_point
+    if not hasattr(backend.Var, "is_cpu"):
+        backend.Var.is_cpu = property(_api_is_cpu)
     return _TensorMeta("Tensor", (backend.Var,), {
         "__module__": "torch",
         "__slots__": ("__weakref__",),
