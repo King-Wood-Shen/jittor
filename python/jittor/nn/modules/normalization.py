@@ -1,5 +1,8 @@
 """Stateful normalization modules."""
 
+import os
+import sys
+
 import jittor as jt
 from jittor import Module, init
 
@@ -178,16 +181,21 @@ class LayerNorm(Module):
         device=None,
         dtype=None,
     ) -> None:
+        if dtype is None and os.environ.get("JITTOR_TORCH_SHIM") == "1":
+            torch = sys.modules.get("torch")
+            if torch is not None:
+                dtype = torch.get_default_dtype()
+        param_dtype = str(dtype).split(".")[-1] if dtype is not None else "float32"
         if isinstance(normalized_shape, int):
             normalized_shape = (normalized_shape,)
         self.normalized_shape = tuple(normalized_shape)
         self.eps = eps
         self.elementwise_affine = elementwise_affine
         self.weight = (
-            _constant_parameter(normalized_shape, "float32", 1.0) if elementwise_affine else 1.0
+            _constant_parameter(normalized_shape, param_dtype, 1.0) if elementwise_affine else 1.0
         )
         self.bias = (
-            _constant_parameter(normalized_shape, "float32", 0.0)
+            _constant_parameter(normalized_shape, param_dtype, 0.0)
             if elementwise_affine and bias
             else 0.0
         )
