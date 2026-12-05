@@ -544,6 +544,11 @@ PyObject* activation_module(PyTypeObject* type, PyObject* dict, PyObject* x) {
     if (current != function) { PyErr_Clear(); return nullptr; }
     if (PyDict_GET_SIZE(residual_offers)) return nullptr;
     Var* v = GET_RAW_PTR(VarHolder, x)->var;
+    // The Python SiLU path widens fp16/bf16 before sigmoid and rounds once
+    // at the activation boundary. This shortcut's narrow sigmoid would add
+    // a rounding step, so keep low-precision modules on that same path.
+    if (silu && (v->dtype() == ns_float16 || v->dtype() == ns_bfloat16))
+        return nullptr;
     if (!fuse_activation_key) fuse_activation_key = PyUnicode_InternFromString("_fuse_activation");
     PyObject** xdict = _PyObject_GetDictPtr(x);
     PyObject* entry = xdict && *xdict ? PyDict_GetItem(*xdict, fuse_activation_key) : nullptr;
