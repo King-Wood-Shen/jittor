@@ -683,7 +683,21 @@ def _bind_fast_cat():
 
 def cat(tensors, dim=0, out=None, axis=None):
     if out is None and axis is None and type(dim) is int:
-        fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
+        # Torch concat allocates beside its inputs even inside a CUDA module.
+        # The native fast path otherwise chooses the ambient CUDA placement
+        # for a CPU input and setitem rejects that first input.
+        if (type(tensors) in (list, tuple) and tensors
+                and isinstance(tensors[0], jt.Var) and tensors[0].is_cpu
+                and jt.flags.use_cuda):
+            token = jt.core._set_tensor_placement(0, 0)
+            previous = jt.core._set_construction_placement(0, 0)
+            try:
+                fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
+            finally:
+                jt.core._restore_construction_placement(previous)
+                jt.core._reset_tensor_placement(token)
+        else:
+            fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
         if fast is not NotImplemented:
             return _cat_grad_result(fast, tensors)
         # The native fast path above declines whenever a backend registers its
