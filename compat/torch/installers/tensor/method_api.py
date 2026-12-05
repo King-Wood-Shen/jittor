@@ -545,7 +545,15 @@ def _torch_ne(input, other):
         a = a.int32()
     if isinstance(b, _NativeVar) and _jittor_dtype_name(b.dtype) == "bool":
         b = b.int32()
-    diff = (a - b).abs()
+    # The fast binary path does not migrate a CPU scalar paired with a CUDA
+    # tensor.  The existing promoting path does, matching PyTorch's scalar
+    # exception while still rejecting mixed-device non-scalar tensors.
+    if (isinstance(b, _NativeVar)
+            and bool(getattr(a, "is_cuda", False)) != bool(getattr(b, "is_cuda", False))
+            and (getattr(a, "ndim", None) == 0 or getattr(b, "ndim", None) == 0)):
+        diff = _promoting_binary(a, b, "__sub__", False).abs()
+    else:
+        diff = (a - b).abs()
     out = diff > 0
     if "float" in _jittor_dtype_name(a.dtype) or (isinstance(b, _NativeVar) and "float" in _jittor_dtype_name(b.dtype)):
         try:
