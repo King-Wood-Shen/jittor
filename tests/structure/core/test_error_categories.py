@@ -176,8 +176,13 @@ MIGRATED_SET_DATA_USER_BOUNDARIES = {
     "src/core/var_holder.cc": 4,
 }
 
+# The original NumPy import contributes two caller-data guards. Shared epoch
+# storage adds five in reuse_shared_np_array: NumPy type, one-element shape,
+# int64 dtype, contiguous layout and a live owner. Each rejects caller-supplied
+# storage before aliasing its pointer; these are user boundaries, not internal
+# invariants. Keep the ledger aligned with both entry points.
 MIGRATED_PY_ARRAY_USER_BOUNDARIES = {
-    "src/bindings/pyjt/py_array_op.cc": 2,
+    "src/bindings/pyjt/py_array_op.cc": 7,
 }
 
 MIGRATED_RANDOM_TYPE_USER_BOUNDARIES = {

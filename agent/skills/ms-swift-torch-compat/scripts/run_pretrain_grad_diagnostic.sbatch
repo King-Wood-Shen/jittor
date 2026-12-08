@@ -7,25 +7,26 @@
 #SBATCH --mem=48G
 #SBATCH --gres=gpu:1
 #SBATCH --time=00:30:00
-#SBATCH --output=/home/xinshen/_state/jittor-ms-swift-cuda-20261102/tasks/CUDA-06/output/pretrain-grad-%j.out
-#SBATCH --error=/home/xinshen/_state/jittor-ms-swift-cuda-20261102/tasks/CUDA-06/output/pretrain-grad-%j.err
+#SBATCH --output=pretrain-grad-%j.out
+#SBATCH --error=pretrain-grad-%j.err
 set -euo pipefail
-TASK_ROOT=/home/xinshen/_state/jittor-ms-swift-cuda-20261102/tasks/CUDA-06
-SOURCE_ROOT=/home/xinshen/_state/jittor-ms-swift-cuda-20261102/source-audit/CUDA-06/pretrain
-BASE_PYTHON=/home/xinshen/_state/jittor-ms-swift-cuda-20261102/envs/formal-candidate/bin/python
+TASK_ROOT="${TASK_ROOT:?Set TASK_ROOT for the frozen diagnostic recipe}"
+SOURCE_ROOT="${SOURCE_ROOT:?Set SOURCE_ROOT for the frozen diagnostic recipe}"
+BASE_PYTHON="${BASE_PYTHON:?Set BASE_PYTHON for the frozen diagnostic recipe}"
 REPO="$SOURCE_ROOT/repository"
 CASE_ROOT="$TASK_ROOT/pretrain/grad-diagnostic-$SLURM_JOB_ID"
 SITE="$TASK_ROOT/export-merge/attempt-157176/site"
 CACHE="$TASK_ROOT/cache/cuda06-core507-cp311-cuda122-sm89"
-BASE_MODEL=/home/xinshen/.cache/modelscope/hub/models/Qwen/Qwen2-0___5B
+BASE_MODEL="${BASE_MODEL:?Set BASE_MODEL for the frozen diagnostic recipe}"
 DATASET="$SOURCE_ROOT/inputs/cuda16-existing-train-fixture.jsonl"
 OUTPUT_DIR="$CASE_ROOT/output"
 RECEIPT="$CASE_ROOT/receipt.json"
 mkdir -p "$CASE_ROOT/tmp"
 test -d "$SITE/jittor" && test -d "$SITE/torch" && test -f "$DATASET"
 test ! -e "$OUTPUT_DIR"
-export PATH="$(dirname "$BASE_PYTHON"):/home/xinshen/.cache/jittor/jtcuda/cuda12.2_cudnn8_linux/bin:$PATH"
-export nvcc_path=/home/xinshen/.cache/jittor/jtcuda/cuda12.2_cudnn8_linux/bin/nvcc
+CUDA_TOOLKIT_BIN="${CUDA_TOOLKIT_BIN:?Set the CUDA toolkit bin directory}"
+export PATH="$(dirname "$BASE_PYTHON"):$CUDA_TOOLKIT_BIN:$PATH"
+export nvcc_path="$CUDA_TOOLKIT_BIN/nvcc"
 export JT_BUILD_NVCC_PATH="$nvcc_path"
 export PYTHONPATH="$SITE:$REPO/tools" CUDA_VISIBLE_DEVICES=0
 export HOME="$CASE_ROOT/home" TMPDIR="$CASE_ROOT/tmp"
@@ -41,4 +42,4 @@ export CUDA06_EXPECTED_MODEL_SHA256=9cd8fc8c85a197b8c551d6b931b5709fe2611889d6b4
 export CUDA06_EXPECTED_DATASET_SHA256=a187929eb0f6d1249ff3bda8f3ecd61ebf1b90405631855fc4f82c1861399092
 export CUDA06_SOURCE_HEAD=grad-diagnostic-157220-replay
 cd "$REPO"
-"$BASE_PYTHON" -m pytest -q -s /home/xinshen/projects/ms-swift-cuda/jittor-lab/worktrees/msw-c06-export-merge/tools/task_cuda06_pretrain/test_grad_diagnostic.py
+"$BASE_PYTHON" -m pytest -q -s "${CUDA06_INTEGRATION_ROOT:?Set the downstream integration checkout}/tools/task_cuda06_pretrain/test_grad_diagnostic.py"
