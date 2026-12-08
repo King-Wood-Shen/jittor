@@ -154,6 +154,9 @@ struct VarFlags {
         // unsynced constant follow its operand's device (op.cc
         // `is_pending_scalar`), so that fact gets its own bit.
         _is_constant,
+        // Shape/dtype-only tensor with no producer and no storage.  Unlike a
+        // lazy empty op, synchronizing the graph must never allocate bytes.
+        _meta_storage,
         _end,
     };
 };

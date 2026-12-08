@@ -570,6 +570,16 @@ def _load_state_dict(self, state_dict, strict=True, assign=False):
     # copies. The native loader must not invoke them a second time.
     with self._state_dict_hook_scope(False):
         _ORIG_MODULE_LOAD_STATE_DICT(self, load_state)
+    if assign:
+        # The native loader rebinds each holder to the checkpoint tensor.
+        # Its Python wrapper survives; clear the observable meta mark only
+        # after the native no-storage flag has actually gone away.
+        for name in load_state:
+            target = _find_state_target(self, name)
+            if (isinstance(target, jt.Var)
+                    and getattr(target, "_jittor_torch_meta", False)
+                    and not target._is_meta_storage):
+                del target._jittor_torch_meta
     try:
         for n, p in self.named_parameters():
             if n in trainable and p.is_stop_grad():
@@ -841,19 +851,40 @@ def _module_replace_vars(self, convert, recurse=True):
                 if identity not in converted:
                     replacement = convert(value)
                     if role == "parameter":
-                        if replacement is not value:
+                        if (replacement is not value
+                                and not getattr(replacement, "_jittor_torch_meta", False)
+                                and not getattr(value, "_jittor_torch_meta", False)
+                                and not getattr(replacement, "_jittor_torch_force_replace", False)):
                             # Module conversion changes parameter storage, not
                             # its identity or its position as a graph leaf.
                             on_cpu = replacement.location() == "cpu"
                             value.assign(replacement.detach())
                             if on_cpu:
                                 _make_cpu_resident(value, inplace=True)
-                        replacement = value
+                        if (not getattr(replacement, "_jittor_torch_meta", False)
+                                and not getattr(value, "_jittor_torch_meta", False)
+                                and not getattr(replacement, "_jittor_torch_force_replace", False)):
+                            replacement = value
+                        else:
+                            # Torch replaces Parameter objects on a meta move.
+                            # Rebinding the registered holder releases its old
+                            # CUDA allocation; assign() would retain a real
+                            # storage-backed Parameter under a meta label.
+                            get_tensor_state(jt).leaf_params.pop(identity, None)
+                            if getattr(replacement, "_jittor_torch_force_replace", False):
+                                del replacement._jittor_torch_force_replace
                         gradient = getattr(value, "_torch_grad", None)
                         if isinstance(gradient, jt.Var):
                             new_gradient = convert(gradient)
-                            if new_gradient is not gradient:
-                                gradient.assign(new_gradient)
+                            if replacement is value:
+                                if new_gradient is not gradient:
+                                    gradient.assign(new_gradient)
+                            else:
+                                # A meta/to_empty conversion replaces the
+                                # Parameter, so its gradient must follow the
+                                # replacement. Assigning a meta gradient into
+                                # the old holder would keep real storage alive.
+                                replacement._torch_grad = new_gradient
                     elif replacement is not value:
                         for attribute in ("is_buffer", "persistent"):
                             if hasattr(value, attribute):
@@ -861,7 +892,10 @@ def _module_replace_vars(self, convert, recurse=True):
                     converted[identity] = replacement
                 replacement = converted[identity]
                 if replacement is not value:
-                    setattr(module, str(name), replacement)
+                    if hasattr(module, "params") and name in module.params:
+                        module.params[name] = replacement
+                    else:
+                        setattr(module, str(name), replacement)
         return self
     seen = set()
     for module in modules:
@@ -933,6 +967,22 @@ def _module_to_conversion(ds, dev, copy, v):
     frontend_base = next(
         (base for base in reversed(type(v).__mro__)
          if "_frontend_backend" in vars(base)), jt.Var)
+    if str(dev) == "meta":
+        target_dtype = ds or _jittor_dtype_name(v.dtype)
+        token = jt.core._set_tensor_frontend_type(type(v))
+        try:
+            out = jt.core.meta_empty(v.shape, target_dtype)
+        finally:
+            jt.core._reset_tensor_frontend_type(token)
+        out.requires_grad = v.requires_grad
+        out._jittor_torch_meta = True
+        if getattr(v, "_torch_0d", False):
+            out._torch_0d = True
+        return out
+    if getattr(v, "_jittor_torch_meta", False):
+        raise NotImplementedError(
+            "Cannot move a meta Module tensor to a real device without "
+            "loading values or calling to_empty")
     if type(v).to is not frontend_base.to:
         # Module.to applies each parameter's own Tensor.to protocol. Parameter
         # subtypes can convert their storage (for example, quantize it) there;
@@ -1010,7 +1060,7 @@ def _module_to(self, *args, **kwargs):
             bare = a.replace("torch.", "")
             if bare in dtype._registry:
                 ds = bare
-            elif bare.split(":")[0] in ("cpu", "cuda", "npu"):
+            elif bare.split(":")[0] in ("cpu", "cuda", "npu", "meta"):
                 dev = bare
             else:
                 # Same policy as Tensor.to: refuse rather than silently leave
@@ -1031,10 +1081,24 @@ def _module_to(self, *args, **kwargs):
 
 
 def _module_to_empty(self, *, device, recurse=True):
-    """Torch's ``to_empty``; Jittor has no meta storage, so values survive."""
-    # Jittor does not expose meta storage. Models are already materialized,
-    # so preserve their values while honoring the requested residency.
-    return _module_to(self, device=device)
+    """Restore meta tensors as uninitialized real tensors on ``device``."""
+    if str(device) == "meta":
+        raise ValueError("to_empty requires a real device")
+    return self._apply(
+        _functools.partial(_module_to_empty_conversion, device),
+        recurse=recurse)
+
+
+def _module_to_empty_conversion(device, value):
+    token = jt.core._set_tensor_frontend_type(type(value))
+    try:
+        fresh = jt.empty(value.shape, dtype=value.dtype)
+    finally:
+        jt.core._reset_tensor_frontend_type(token)
+    fresh.requires_grad = value.requires_grad
+    fresh = _module_to_conversion(None, device, False, fresh)
+    fresh._jittor_torch_force_replace = True
+    return fresh
 
 
 def _module_accelerator_device(kind, dev):
@@ -1275,8 +1339,8 @@ register_fidelity(
     "torch.nn.Module.load_state_dict", _load_state_dict, Fidelity.APPROXIMATE,
     "Returns a namedtuple with missing_keys/unexpected_keys like torch, and "
     "preserves each target parameter's existing dtype so loading a float32 "
-    "checkpoint into a half module stays half. assign= is accepted but always "
-    "copies into the existing Var so parameter identity survives.")
+    "checkpoint into a half module stays half. assign=True rebinds native "
+    "storage and can restore a meta holder from a real checkpoint tensor.")
 register_fidelity(
     "torch.nn.Module.parameters", _parameters, Fidelity.APPROXIMATE,
     "Returns a list-like that also registers its members as autograd leaves, so "
@@ -1294,20 +1358,20 @@ register_fidelity(
 register_fidelity(
     "torch.nn.Module._apply", _module_apply, Fidelity.APPROXIMATE,
     "Recursively invokes child _apply overrides and converts registered "
-    "parameters, their gradients and buffers while preserving parameter "
-    "identity. Does not implement Torch future swap/set-data policies.")
+    "parameters, their gradients and buffers. A meta or to_empty move "
+    "replaces parameter objects and releases their old storage. Does not "
+    "implement Torch future swap/set-data policies.")
 register_fidelity(
     "torch.nn.Module.to", _module_to, Fidelity.APPROXIMATE,
     "In place like torch: casts only floating-point Vars (integer buffers "
-    "survive to(float64)) and migrates residency for cpu/cuda/npu, keeping "
-    "parameter object identity so a live optimizer or state_dict stays valid. "
-    "memory_format= and non_blocking= are accepted and ignored; there is no meta "
-    "device.")
+    "survive to(float64)) and migrates residency for cpu/cuda/npu. Moving to "
+    "meta releases native storage; values require checkpoint restoration or "
+    "to_empty before real-device use. memory_format= and non_blocking= are "
+    "accepted and ignored.")
 register_fidelity(
     "torch.nn.Module.to_empty", _module_to_empty, Fidelity.APPROXIMATE,
-    "Honors the requested residency but preserves values instead of leaving "
-    "them uninitialized, because jittor exposes no meta storage. Callers that "
-    "rely on torch's uninitialized result see initialized data.")
+    "Replaces parameters, gradients and buffers with uninitialized real "
+    "storage on the requested device, honoring recurse=.")
 register_fidelity(
     "torch.nn.Module.cuda", _module_cuda, Fidelity.APPROXIMATE,
     "Delegates to to(); a bare .cuda() keeps a parameter on the device it is "

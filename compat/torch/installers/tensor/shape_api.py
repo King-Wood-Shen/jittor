@@ -222,6 +222,9 @@ def _torch_var_sum(self, *a, **k):
         a = a[1:]
     if dt is not None:
         self = self.cast(_dtype_to_str(dt))
+    elif _jittor_dtype_name(self.dtype) == "bool":
+        # Torch promotes a boolean sum to int64 unless dtype is explicit.
+        self = self.int64()
     elif _jittor_dtype_name(self.dtype) in ("uint8", "int8", "uint16"):
         self = self.int32()
     if self.ndim == 0 and ("dim" in k or "dims" in k):

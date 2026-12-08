@@ -21,10 +21,7 @@ def __len__(x):
 
 
 def __iter__(x):
-    result = []
-    for i in range(x.shape[0]):
-        result.append(x[i])
-    return result.__iter__()
+    return (x[i] for i in range(x.shape[0]))
 
 
 def __contains__(x, key):

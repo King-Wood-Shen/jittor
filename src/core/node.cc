@@ -734,6 +734,11 @@ void Node::set_inputs(Node* const* nodes, size_t count) {
     CHECK_EXIST;
     LOGvvvv << "Set inputs of" << this << "to" << vector<Node*>(nodes, nodes + count);
     ASSERT(!is_finished());
+    if (!is_var())
+        for (size_t i = 0; i < count; ++i)
+            USER_CHECK(!nodes[i]->is_var()
+                    || !nodes[i]->var()->flag(VarFlags::_meta_storage))
+                << "Cannot compute with a meta tensor; restore its storage first";
     std::lock_guard<GraphMutationMutex> guard(graph_mutation_mutex());
     // Take the new liveness before dropping the old edges, so that a node that
     // appears in both the old and the new input list never drops to zero.
@@ -765,6 +770,11 @@ void Node::add_inputs(const vector<Node*>& nodes) {
     CHECK_EXIST;
     LOGvvvv << "add inputs" << nodes << "to" << this;
     ASSERT(!is_finished());
+    if (!is_var())
+        for (auto* node : nodes)
+            USER_CHECK(!node->is_var()
+                    || !node->var()->flag(VarFlags::_meta_storage))
+                << "Cannot compute with a meta tensor; restore its storage first";
     std::lock_guard<GraphMutationMutex> guard(graph_mutation_mutex());
     for (Node* node : nodes) {
         if (!node->is_stop_grad() && node->liveness.forward.active())

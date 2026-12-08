@@ -1697,6 +1697,8 @@ VarHolder* VarHolder::_update(VarHolder* v, bool logical_write) {
 
 
 VarHolder* VarHolder::sync(bool device_sync, bool weak_sync) {
+    USER_CHECK(!var->flag(VarFlags::_meta_storage))
+        << "Cannot materialize a meta tensor; assign real storage first";
     jittor::sync({this}, device_sync, weak_sync);
     return this;
 }
@@ -1800,6 +1802,8 @@ static bool host_copy_without_migration(Var* var, ArrayArgs& result) {
 #endif
 
 ArrayArgs VarHolder::fetch_sync() {
+    USER_CHECK(!var->flag(VarFlags::_meta_storage))
+        << "Cannot read values from a meta tensor";
     note_readback();
     ArrayArgs result;
     // A host-resident value is read in place: no sync, no GIL release, so the
@@ -1870,6 +1874,8 @@ inline static void cast_item_data(ItemData& data) {
 }
 
 ItemData VarHolder::item() {
+    USER_CHECK(!var->flag(VarFlags::_meta_storage))
+        << "Cannot read values from a meta tensor";
     note_readback();
     // Keep the entry lock through the final scalar copy, including managed
     // allocations which migrate_to_cpu deliberately leaves on the device.
@@ -1927,6 +1933,7 @@ void sync_all(bool device_sync) {
     vector<Var*> vars;
     vars.reserve(runtime_holder_state().holders().size());
     for (auto v : runtime_holder_state().holders()) {
+        if (v->var->flag(VarFlags::_meta_storage)) continue;
         // Same reason `top_weak_sync` skips these: a kept graph is run on
         // purpose by whoever kept it. `sync_all` cannot finish one anyway --
         // `keep_graph` is what leaves it pending -- so sweeping it up here

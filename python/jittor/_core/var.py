@@ -1012,6 +1012,8 @@ Var.transpose = Var.permute = permute = transpose
 def _flatten_cpu(input, start_dim=0, end_dim=-1):
     '''flatten dimentions by reshape'''
     in_shape = input.shape
+    if not in_shape and start_dim in (-1, 0) and end_dim in (-1, 0):
+        return input.reshape([1])
     start_dim = len(in_shape) + start_dim if start_dim < 0 else start_dim
     end_dim = len(in_shape) + end_dim if end_dim < 0 else end_dim
     if end_dim < start_dim:
