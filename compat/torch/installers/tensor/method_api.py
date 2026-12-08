@@ -2191,6 +2191,8 @@ def _api_untyped_storage(self):
 
 
 def _api_data_ptr(self):
+    if getattr(self, "_is_meta_storage", False):
+        return 0
     _owner.jt.graph_replay_barrier("Tensor.data_ptr exposes storage to an external consumer")
     return int(self._storage_address)
 
