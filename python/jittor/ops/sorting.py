@@ -262,7 +262,12 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
                     # A constant broadcast can still materialize on the host
                     # inside a CUDA scope.  concat's setitem requires its
                     # leading element and the comparison on the same backend.
-                    if int(diff.placement_backend) == 1 and int(leading.placement_backend) != 1:
+                    # Implicit CUDA tensors report placement_backend=-1.  A
+                    # constant `ones` may still stay on the host, so use the
+                    # active CUDA device unless `diff` was explicitly placed
+                    # on the CPU.
+                    if (int(diff.placement_backend) != 0 and jt.flags.use_cuda
+                            and leading.location() != 'device'):
                         leading = leading.to_device(int(diff.device_id))
                     keep = jt.concat([leading, diff], dim=0)
             # group id of each input element = cumulative count of run-starts - 1
