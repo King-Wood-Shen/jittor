@@ -454,6 +454,13 @@ def _api_jit_unused(f):
     return f
 
 
+def _api_jit_overload_method(f):
+    # TorchScript overload declarations are followed by the concrete eager
+    # method.  PyTorch returns the declaration unchanged; Jittor has no
+    # TorchScript compiler, so the final eager method remains authoritative.
+    return f
+
+
 def _api_jit_export(f):
     return f
 
@@ -752,6 +759,7 @@ def install(ctx):
     _jit.script_if_tracing = _api_jit_script_if_tracing
     _jit.ignore = _api_jit_ignore
     _jit.unused = _api_jit_unused
+    _jit._overload_method = _api_jit_overload_method
     _jit.export = _api_jit_export
     _jit.is_scripting = _api_jit_is_scripting
     _jit.is_tracing = _api_jit_is_tracing
