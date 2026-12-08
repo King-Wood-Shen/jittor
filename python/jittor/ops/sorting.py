@@ -232,7 +232,7 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
     Qwen2.5-VL window-attention index computation.
     '''
     import jittor as jt
-    from .._core.var import placement_scope_like
+    from .._core.var import device_scope_like, placement_scope_like
     if not isinstance(input, Var):
         input = jt.array(input)
     if dim is None:
@@ -249,12 +249,17 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
             # placement, so a run over a tensor that was placed explicitly
             # (MiniMax-H3 builds its sigma schedule with `device="cpu"`) mixed
             # two placements and `dispatch_context` rejected the concat.
-            leading = flat[:1] == flat[:1]
-            if n == 1:
-                keep = leading
-            else:
-                diff = flat[1:] != flat[:-1]
-                keep = jt.concat([leading, diff], dim=0)
+            # A self-equality of the one-element slice can be constant-folded
+            # onto the host, then concat/setitem mixes host and CUDA tensors.
+            # Allocate the boundary on the input's actual device; this also
+            # covers an implicit CUDA placement or a tensor moved to a device.
+            with device_scope_like(flat):
+                leading = jt.ones([1], dtype='bool')
+                if n == 1:
+                    keep = leading
+                else:
+                    diff = flat[1:] != flat[:-1]
+                    keep = jt.concat([leading, diff], dim=0)
             # group id of each input element = cumulative count of run-starts - 1
             group = keep.int32().cumsum(0) - 1   # 0-based group index per element
             out = flat[keep]
