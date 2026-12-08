@@ -753,6 +753,10 @@ def install(ctx):
     _jit.ignore = _api_jit_ignore
     _jit.unused = _api_jit_unused
     _jit.export = _api_jit_export
+    # TorchScript overload signatures are superseded by the final Python
+    # method in eager execution. Keep the definition callable unchanged; timm
+    # declares these signatures at import time even when TorchScript is unused.
+    _jit._overload_method = _api_jit_unused
     _jit.is_scripting = _api_jit_is_scripting
     _jit.is_tracing = _api_jit_is_tracing
     _jit.ScriptModule = g.nn.Module
