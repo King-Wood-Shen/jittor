@@ -274,6 +274,17 @@ def flash_attn_varlen_kvpacked_func(q, kv, cu_seqlens_q, cu_seqlens_k,
 
 def _dense_core(q, k, v, causal, softmax_scale, dropout_p):
     """q,k,v: [B, L*, H, C] -> [B, Lq, H, Cv] via batched SDPA."""
+    # FlashAttention shares each KV head across an integral group of query
+    # heads.  Match the varlen fallback before calling the shim's SDPA, whose
+    # default mode requires matching head counts.
+    query_heads, key_heads, value_heads = q.shape[2], k.shape[2], v.shape[2]
+    if (key_heads == 0 or value_heads != key_heads
+            or query_heads % key_heads):
+        raise ValueError("query heads must be an integer multiple of key/value heads")
+    if query_heads != key_heads:
+        repeats = query_heads // key_heads
+        k = k.repeat_interleave(repeats, dim=2)
+        v = v.repeat_interleave(repeats, dim=2)
     qh = q.permute(0, 2, 1, 3)             # [B,H,Lq,Cq]
     kh = k.permute(0, 2, 1, 3)             # [B,H,Lk,C]
     vh = v.permute(0, 2, 1, 3)             # [B,H,Lk,Cv]

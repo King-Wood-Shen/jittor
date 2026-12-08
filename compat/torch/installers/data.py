@@ -559,6 +559,37 @@ def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
                                   context_fn=replay_context, **kwargs)
 
 
+def _get_checkpoint_device_states(g, *args):
+    """Snapshot CUDA RNG state for tensor arguments, including nested ones."""
+    device_ids = []
+
+    def visit(value):
+        if isinstance(value, g.Tensor):
+            device = value.device
+            if device.type not in ("cpu", "meta"):
+                if device.type != "cuda":
+                    raise NotImplementedError(f"checkpoint RNG for {device.type}")
+                device_ids.append(value.get_device())
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                visit(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+
+    visit(args)
+    return device_ids, [g.cuda.get_rng_state(device) for device in device_ids]
+
+
+def _set_checkpoint_device_states(g, devices, states, *, device_type=None):
+    if device_type not in (None, "cuda"):
+        if device_type == "meta":
+            return
+        raise NotImplementedError(f"checkpoint RNG for {device_type}")
+    for device, state in zip(devices, states):
+        g.cuda.set_rng_state(state, device)
+
+
 def _default_convert(value):
     return value
 
@@ -665,5 +696,8 @@ def install(ctx):
     else:
         _ckpt = _modules["torch.utils.checkpoint"]
     _ckpt.checkpoint = _checkpoint
+    _ckpt.get_device_states = lambda *args: _get_checkpoint_device_states(g, *args)
+    _ckpt.set_device_states = lambda devices, states, *, device_type=None: (
+        _set_checkpoint_device_states(g, devices, states, device_type=device_type))
     g.utils.checkpoint = _ckpt
     _install_torchdata_stateful_dataloader(g, ctx.registry)
