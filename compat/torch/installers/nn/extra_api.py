@@ -786,6 +786,20 @@ def linear_init(self, in_features, out_features, bias=True,
     self.to(device=device, dtype=target_dtype)
 
 
+def conv2d_init(self, *args, device=None, dtype=None, **kwargs):
+    """Honor Torch's construction dtype before loading checkpoint weights.
+
+    The native Conv initializer uses float32 regardless of its dtype keyword.
+    Transformers then copies BF16 checkpoint values into that FP32 target,
+    making the first InternVL vision patch convolution promote its output.
+    """
+    context = get_install_context(jt)
+    native_init = context.state["nn_extra_native"]["native_conv2d_init"]
+    native_init(self, *args, device=device, dtype=dtype, **kwargs)
+    target_dtype = dtype if dtype is not None else context.target_namespace.get_default_dtype()
+    self.to(device=device, dtype=target_dtype)
+
+
 def embedding_init(self, num_embeddings, embedding_dim, padding_idx=None,
                    max_norm=None, norm_type=2.0,
                    scale_grad_by_freq=False, sparse=False,
