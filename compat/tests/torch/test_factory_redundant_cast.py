@@ -233,3 +233,45 @@ def test_tensor_operation_preserves_input_gradient(runtime, name):
     result.sum().backward()
     expected = getattr(np, name)(np.ones((2, 2), dtype="float32"))
     np.testing.assert_array_equal(source.grad.cpu().numpy(), expected)
+
+
+@pytest.mark.parametrize("default", ["float32", "float64"])
+@pytest.mark.parametrize("explicit_none", [False, True])
+def test_arange_infers_dtype_from_bounds(runtime, default, explicit_none):
+    _, torch, device = runtime
+    torch.set_default_dtype(getattr(torch, default))
+    options = {"dtype": None} if explicit_none else {}
+    for args in [(5,), (1, 8, 2)]:
+        value = torch.arange(*args, device=device, **options)
+        assert value.dtype is torch.int64
+        assert value.device.type == device
+        np.testing.assert_array_equal(value.cpu().numpy(), np.arange(*args))
+    for args in [(0.25, 1.25, 0.25), (0, 3.0)]:
+        value = torch.arange(*args, device=device, **options)
+        assert value.dtype is getattr(torch, default)
+        np.testing.assert_array_equal(value.cpu().numpy(), np.arange(*args))
+    keyword = torch.arange(start=0, end=3, step=1, device=device, **options)
+    assert keyword.dtype is torch.int64
+    scalar_end = torch.tensor(3, dtype=torch.int32, device=device)
+    scalar_step = torch.tensor(0.25, dtype=torch.float32, device=device)
+    scalar_range = torch.arange(0, scalar_end, scalar_step, device=device, **options)
+    assert scalar_range.dtype is getattr(torch, default)
+    np.testing.assert_array_equal(scalar_range.cpu().numpy(), np.arange(0, 3, .25))
+    explicit = torch.arange(4, dtype=torch.int32, device=device)
+    assert explicit.dtype is torch.int32
+
+
+@pytest.mark.cuda
+def test_arange_default_integer_position_buffer_on_cuda(runtime):
+    jt, torch, device = runtime
+    if device != "cuda":
+        pytest.skip("accelerator prerequisite: CUDA position buffer contract")
+    from jittor._runtime.fallback import forbid_backend_fallbacks
+    before = jt.core.backend_fallback_count()
+    with forbid_backend_fallbacks():
+        module = torch.nn.Module()
+        module.register_buffer("position_ids", torch.arange(512, device="cuda").expand((1, -1)))
+        buffer = module.state_dict()["position_ids"]
+        assert buffer.dtype is torch.int64 and buffer.device.type == "cuda"
+        np.testing.assert_array_equal(buffer.cpu().numpy(), np.arange(512).reshape(1, -1))
+    assert jt.core.backend_fallback_count() == before
