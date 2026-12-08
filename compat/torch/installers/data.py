@@ -7,6 +7,7 @@ from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
 import collections as _collections_data
 import concurrent.futures as _futures_data
+from functools import partial as _partial_data
 import itertools as _itertools_data
 import numbers as _numbers_data
 import threading as _threading_data
@@ -696,8 +697,7 @@ def install(ctx):
     else:
         _ckpt = _modules["torch.utils.checkpoint"]
     _ckpt.checkpoint = _checkpoint
-    _ckpt.get_device_states = lambda *args: _get_checkpoint_device_states(g, *args)
-    _ckpt.set_device_states = lambda devices, states, *, device_type=None: (
-        _set_checkpoint_device_states(g, devices, states, device_type=device_type))
+    _ckpt.get_device_states = _partial_data(_get_checkpoint_device_states, g)
+    _ckpt.set_device_states = _partial_data(_set_checkpoint_device_states, g)
     g.utils.checkpoint = _ckpt
     _install_torchdata_stateful_dataloader(g, ctx.registry)
