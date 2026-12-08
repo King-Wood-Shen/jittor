@@ -259,6 +259,11 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
                     keep = leading
                 else:
                     diff = flat[1:] != flat[:-1]
+                    # A constant broadcast can still materialize on the host
+                    # inside a CUDA scope.  concat's setitem requires its
+                    # leading element and the comparison on the same backend.
+                    if int(diff.placement_backend) == 1 and int(leading.placement_backend) != 1:
+                        leading = leading.to_device(int(diff.device_id))
                     keep = jt.concat([leading, diff], dim=0)
             # group id of each input element = cumulative count of run-starts - 1
             group = keep.int32().cumsum(0) - 1   # 0-based group index per element
