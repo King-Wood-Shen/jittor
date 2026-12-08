@@ -55,8 +55,8 @@ def embedding(
             weight.stop_grad()
     result = weight[input]
     if padding_idx is not None:
-        keep = (input != padding_idx).unsqueeze(-1).float32()
-        result = result * keep + (result * (1.0 - keep)).stop_grad()
+        keep = (input != padding_idx).unsqueeze(-1).cast(result.dtype)
+        result = result * keep + (result * (jt.ones_like(keep) - keep)).stop_grad()
     return result
 
 
