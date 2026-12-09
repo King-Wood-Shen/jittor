@@ -669,6 +669,12 @@ void Op::prepare_execution_on(JK& jk, BackendId backend) {
     auto callback = implementation_on(backend).codegen.prepare;
     USER_CHECK(callback) << "Missing codegen preparation for" << name();
     callback(this, jk);
+    // Include non-default reduction policy in CUDA capture/JIT identity,
+    // including cuBLASLt jt.code kernels. Default graphs retain their keys.
+    if (!jk.empty() && backend == BackendId::Cuda && bf16_reduction_policy() != BF16_ALLOW_REDUCED) {
+        add_jit_define(jk, "BF16_REDUCTION_POLICY_KEY", bf16_reduction_policy());
+        jk.finilize();
+    }
     const auto& identity = definition().compile_identity;
     if (!jk.empty() && !identity.empty()) {
         add_jit_define(jk, "op_definition", identity);

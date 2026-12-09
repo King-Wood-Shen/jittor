@@ -346,7 +346,7 @@ class CudaRuntimeState:
     #: caches them per frontend type (py_tensor_frontend.cc, apply_policy), so
     #: every assignment -- direct, through a transaction, or its rollback --
     #: has to tell it to read them again.
-    _NATIVE_POLICY_FIELDS = frozenset(("matmul_precision", "cudnn_precision"))
+    _NATIVE_POLICY_FIELDS = frozenset(("matmul_precision", "cudnn_precision", "bf16_reduction"))
 
     def __setattr__(self, name, value):
         object.__setattr__(self, name, value)
@@ -366,6 +366,7 @@ class CudaRuntimeState:
         self.memgetinfo = [None]
         self.matmul_precision = "highest"
         self.cudnn_precision = "high"
+        self.bf16_reduction = 0
         self.matmul_refinement = "high"
         self.empty_cache_mode = str(os.environ.get(
             "JITTOR_TORCH_CUDA_EMPTY_CACHE", "0")).strip().lower()
@@ -1080,7 +1081,31 @@ class _SDPKernel:
 class _MatmulBackend:
     def __init__(self):
         self.allow_fp16_reduced_precision_reduction = True
-        self.allow_bf16_reduced_precision_reduction = True
+        # BF16 state belongs to the installation, not this facade object.
+
+    @property
+    def allow_bf16_reduced_precision_reduction(self):
+        return _cuda_runtime().bf16_reduction == 0
+
+    @allow_bf16_reduced_precision_reduction.setter
+    def allow_bf16_reduced_precision_reduction(self, value):
+        if isinstance(value, bool):
+            reduced, split_k = value, True
+        elif isinstance(value, (tuple, list)):
+            if not 1 <= len(value) <= 2:
+                raise TypeError("allow_bf16_reduced_precision_reduction expects one or two booleans")
+            if not all(isinstance(item, bool) for item in value):
+                raise TypeError("allow_bf16_reduced_precision_reduction expects boolean values")
+            reduced, split_k = value[0], value[1] if len(value) == 2 else True
+        else:
+            raise TypeError("allow_bf16_reduced_precision_reduction expects a bool or tuple/list of bools")
+        if reduced and not split_k:
+            raise RuntimeError("reduced precision reduction requires split-K")
+        _cuda_runtime().bf16_reduction = 0 if reduced else (1 if split_k else 2)
+
+    @property
+    def allow_bf16_reduced_precision_reduction_split_k(self):
+        return _cuda_runtime().bf16_reduction != 2
 
     @property
     def allow_tf32(self):

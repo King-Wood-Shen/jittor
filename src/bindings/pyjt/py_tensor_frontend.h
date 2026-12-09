@@ -56,10 +56,10 @@ void invalidate_frontend_policies();
 
 // The float32 precision tiers of a frontend type, from the same cache the
 // scopes below read; false when the type publishes none.
-bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn);
+bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn, int& bf16);
 
 // @pyjt(_set_float32_precision)
-PyObject* set_float32_precision_context(int matmul, int cudnn);
+PyObject* set_float32_precision_context(int matmul, int cudnn, int bf16=-2);
 // @pyjt(_reset_float32_precision)
 void reset_float32_precision_context(PyObject* token);
 

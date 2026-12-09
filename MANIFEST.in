@@ -261,6 +261,7 @@ include backends/cuda/kernels/math/src/gamma_grad.h
 include backends/cuda/kernels/nn/cudnn_sdpa.cc
 include backends/cuda/libraries/cub/include/cub_test.h
 include backends/cuda/libraries/cublas/include/cublas_compute_type.h
+include backends/cuda/libraries/cublas/include/cublas_reduction_policy.h
 include backends/cuda/libraries/cublas/include/cublas_wrapper.h
 include backends/cuda/libraries/cublas/src/cublas_matmul_test.cc
 include backends/cuda/libraries/cublas/src/cublas_wrapper.cc

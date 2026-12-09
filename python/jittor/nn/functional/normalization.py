@@ -246,16 +246,28 @@ def instance_norm(x,
     return _affine(xhat, weight, bias, x.shape[1], x.ndim)
 
 
-def _ln_statistics(x, dims, eps):
+def _ln_statistics(x, dims, eps, cuda_bf16_statistics=False):
     mean = jt.mean(x, dims=dims, keepdims=1)
+    if cuda_bf16_statistics:
+        # One block owns each row. Unordered warp atomics can change a final
+        # BF16 rounding across otherwise identical save/reload forwards.
+        # Retain explicit caller options, including an experimental opt-out.
+        options = dict(mean.compile_options or {})
+        options.setdefault("use_shared_reduce", 2)
+        mean.compile_options = options
     deviation = x - mean
     var = jt.mean(deviation * deviation, dims=dims, keepdims=1)
+    if cuda_bf16_statistics:
+        options = dict(var.compile_options or {})
+        options.setdefault("use_shared_reduce", 2)
+        var.compile_options = options
     rstd = jt.rsqrt(var + eps)
     return mean, rstd, deviation * rstd
 
 
 @lru_cache(maxsize=128)
-def _ln_function_cls(dims, eps, cpu_bf16_affine=False):
+def _ln_function_cls(dims, eps, cpu_bf16_affine=False,
+                     cuda_bf16_statistics=False):
     # Normalize x -> (x-mean)/sqrt(var+eps) over `dims` with a numerically-STABLE
     # custom backward (the closed form torch's fused LN uses). The composite-autodiff
     # backward forms huge terms (x * d/dx[1/sqrt(var+eps)] ~ (var+eps)^-1.5) that must
@@ -295,7 +307,8 @@ def _ln_function_cls(dims, eps, cpu_bf16_affine=False):
             self.narrow_dtype = x.dtype if narrow else None
             if narrow:
                 x = x.float32()
-            mean, rstd, xhat = _ln_statistics(x, dims, eps)
+            mean, rstd, xhat = _ln_statistics(
+                x, dims, eps, cuda_bf16_statistics)
             self.xhat = xhat
             self.rstd = rstd
             if cpu_bf16_affine:
@@ -349,10 +362,11 @@ def _ln_function_cls(dims, eps, cpu_bf16_affine=False):
     return _LN
 
 
-def _ln_normalize(x, dims, eps):
+def _ln_normalize(x, dims, eps, cuda_bf16_statistics=False):
     # Cache the immutable Function class by reduction axes and epsilon. A fresh
     # Function instance/tape is still created by apply() for every invocation.
-    cls = _ln_function_cls(tuple(dims), float(eps))
+    cls = _ln_function_cls(
+        tuple(dims), float(eps), cuda_bf16_statistics=cuda_bf16_statistics)
     return cls.apply(x)
 
 
@@ -486,11 +500,15 @@ def layer_norm(
             return _restore_half_dtype(fast, x)
         return fast
     dims = [-i for i in range(rank, 0, -1)]
-    if (dispatch_context(x, weight, bias).backend == "cpu"
+    backend = dispatch_context(x, weight, bias).backend
+    if (backend == "cpu"
             and _jittor_dtype_name(x.dtype) == "bfloat16"
             and all(not isinstance(value, jt.Var)
                     or _jittor_dtype_name(value.dtype) == "bfloat16"
                     for value in (weight, bias))):
         return _ln_function_cls(tuple(dims), float(eps), True).apply(x, weight, bias)
-    xhat = _ln_normalize(x, dims, eps)
+    cuda_bf16_statistics = (
+        backend == "cuda" and _jittor_dtype_name(x.dtype) == "bfloat16"
+        and jt.flags.amp_reg == 0 and not _torch_autocast_active())
+    xhat = _ln_normalize(x, dims, eps, cuda_bf16_statistics)
     return _restore_half_dtype(xhat * weight + bias, x)

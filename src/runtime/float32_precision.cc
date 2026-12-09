@@ -8,6 +8,8 @@ thread_local Float32PrecisionPolicy active_precision;
 Float32PrecisionPolicy current_float32_precision_policy() { return active_precision; }
 void set_float32_precision_policy(Float32PrecisionPolicy policy) { active_precision = policy; }
 
+int bf16_reduction_state() { return bf16_reduction_policy(); }
+
 vector<string> float32_precision_state() {
     return {float32_precision_tier_name(float32_matmul_tier()),
             float32_precision_tier_name(float32_cudnn_tier())};
