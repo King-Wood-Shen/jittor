@@ -39,9 +39,9 @@ def _frontend_precision_policy(cls):
         state = get_install_context(cls._frontend_backend).state.get("cuda_runtime")
         if state is None:
             # Type creation precedes CUDA facade publication during installation.
-            return (0, 1)
+            return (0, 1, 0)
         _precision_state[cls] = state
-    return _TIERS[state.matmul_precision], _TIERS[state.cudnn_precision]
+    return _TIERS[state.matmul_precision], _TIERS[state.cudnn_precision], state.bf16_reduction
 
 
 def _default_tensor_dtype(backend):

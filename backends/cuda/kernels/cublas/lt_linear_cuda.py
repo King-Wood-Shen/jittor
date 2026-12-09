@@ -55,10 +55,10 @@ sum.
 
 Kept out on purpose:
 
-  - **A forward that needs a gradient.** `lt_linear_cuda` has no backward
-    source, so a training step takes `lt_linear_train_cuda` or the portable
-    way. Silently losing a gradient would be the worst possible outcome of a
-    speedup.
+  - **General differentiable forwards.** The raw Lt code has no backward
+    source. Explicit BF16 full reduction uses a Function with the native
+    accumulator adjoint, keeping its forward independent of gradient masks;
+    other training calls retain `lt_linear_train_cuda` or the portable path.
   - Anything whose compute dtype is not float16, bfloat16 or float32, or not
     dense, or that leaves a non-contiguous operand; those fall back to the
     portable path.
@@ -96,6 +96,7 @@ _HEADER = r"""
 #include "core/executor.h"
 #include "mem/allocator.h"
 #include "runtime/float32_precision.h"
+#include "libraries/cublas/include/cublas_reduction_policy.h"
 
 static cublasLtHandle_t jt_lt_handle() {
     static cublasLtHandle_t handle = nullptr;
@@ -256,15 +257,14 @@ def _on_the_device(*values):
     return True
 
 
-def _supports(x, weight, bias, *args, **kwargs):
+def _supports(x, weight, bias, *args, allow_grad=False, **kwargs):
     # Only cuda_src is provided, so this op is CUDA-only; under use_cuda=0 the
     # portable path is the only correct one.
     if not jt.flags.use_cuda or not _CUDA_BUILD:
         return False
-    # Forward only: this op has no backward source, so anything that needs a
-    # gradient has to go the portable way. Silently losing the gradient would
-    # be the worst possible outcome of a speedup.
-    if _output_requires_grad(x, weight, bias):
+    # The raw code kernel has no backward source. Only a caller supplying
+    # its own native adjoint may explicitly admit differentiable inputs.
+    if not allow_grad and _output_requires_grad(x, weight, bias):
         return False
     if not isinstance(x, jt.Var) or not isinstance(weight, jt.Var):
         return False
@@ -303,6 +303,13 @@ def _source(rows, cin, cout, dtype):
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
     ct, kt = _LT_TYPES[dtype]
+    # A complete FP32 reduction may still pick split-K. On BF16 bias
+    # epilogues its intermediate rounding can differ substantially from the
+    # unsplit dot product. Choose the unsplit subset in the explicit full
+    # reduction forward; permitting split-K does not require using it.
+    forward_reduction = ("(reduction_policy == jittor::BF16_FULL_REDUCTION ? "
+                         "jittor::BF16_NO_SPLIT_K : reduction_policy)"
+                         if dtype == "bfloat16" else "reduction_policy")
     return f"""
     const int rows = {rows}, cin = {cin}, cout = {cout};
     const float alpha = 1.0f, beta = 0.0f;
@@ -318,7 +325,9 @@ def _source(rows, cin, cout, dtype):
     int tier = {"jittor::float32_matmul_tier()" if dtype == "float32" else "0"};
     cublasComputeType_t compute = tier == jittor::F32_HIGH ? CUBLAS_COMPUTE_32F_FAST_TF32
         : tier == jittor::F32_MEDIUM ? CUBLAS_COMPUTE_32F_FAST_16BF : CUBLAS_COMPUTE_32F;
+    int reduction_policy = {"jittor::bf16_reduction_policy()" if dtype == "bfloat16" else "0"};
     int slot = tier < 0 || tier > 2 ? 0 : tier;
+    int choice_slot = slot * 3 + reduction_policy;
     // The descriptors depend only on the shape -- this kernel's -- and the
     // tier, so they are made once; the bias pointer is the one attribute that
     // changes from call to call. Creating, filling and destroying them on every
@@ -354,8 +363,8 @@ def _source(rows, cin, cout, dtype):
         cublasLtMatrixLayoutCreate(&lc, {ct}, cout, rows, cout);
     }}
 
-    static JtLtChoice choices[3];
-    JtLtChoice& choice = choices[slot];
+    static JtLtChoice choices[9];
+    JtLtChoice& choice = choices[choice_slot];
     if (!choice.ready) {{
         choice.ready = true;
         JtLtWorkspace probe({_WORKSPACE});
@@ -365,6 +374,7 @@ def _source(rows, cin, cout, dtype):
         cublasLtMatmulPreferenceCreate(&pref);
         cublasLtMatmulPreferenceSetAttribute(
             pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsize, sizeof(wsize));
+        jittor::cublaslt_bf16_reduction_preference(pref, {forward_reduction});
         cublasLtMatmulHeuristicResult_t cand[{_CANDIDATES}];
         int found = 0;
         cublasLtMatmulAlgoGetHeuristic(lt, op, la, lb, lc, lc, pref,
@@ -434,18 +444,18 @@ def _source(rows, cin, cout, dtype):
             cublasLtMatmulAlgoConfigGetAttribute(&choice.algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME,
                                                  &reduction, sizeof(reduction), &got);
         }}
-        fprintf(stderr, "JT_LT_CHOICE rows=%d cin=%d cout=%d tier=%d usable=%d id=%d splitk=%d reduction=%d workspace=%zu\\n",
-                rows, cin, cout, tier, (int)choice.usable, algo_id, split_k,
+        fprintf(stderr, "JT_LT_CHOICE rows=%d cin=%d cout=%d tier=%d reduction_policy=%d usable=%d id=%d splitk=%d reduction=%d workspace=%zu\\n",
+                rows, cin, cout, tier, reduction_policy, (int)choice.usable, algo_id, split_k,
                 reduction, choice.workspace);
         fflush(stderr);
     }}
 
     if (choice.usable) {{
         JtLtWorkspace workspace(choice.workspace);
-        cublasLtMatmul(lt, op, &alpha, in1_p, la, in0_p, lb, &beta,
+        checkCudaErrors(cublasLtMatmul(lt, op, &alpha, in1_p, la, in0_p, lb, &beta,
                        out0_p, lc, out0_p, lc, &choice.algo,
                        workspace.ptr, workspace.ptr ? choice.workspace : 0,
-                       cudaStreamPerThread);
+                       cudaStreamPerThread));
     }} else {{
         // Nothing cuBLASLt offered was usable. The portable GEMM plus a bias
         // add is still correct, so do that rather than answer with garbage.
@@ -453,10 +463,12 @@ def _source(rows, cin, cout, dtype):
         // turned a 17 s decode into a 48 s one, so a route that has fallen
         // back must at least not pay for that on every layer.
         cublasHandle_t h = jt_blas_handle();
-        cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, cout, rows, cin, &alpha,
+        jittor::CublasBf16ReductionGuard reduction_guard(h, {"true" if dtype == "bfloat16" else "false"});
+        checkCudaErrors(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, cout, rows, cin, &alpha,
                      in1_p, {ct}, cin, in0_p, {ct}, cin, &beta,
                      out0_p, {ct}, cout,
-                     compute, CUBLAS_GEMM_DEFAULT);
+                     compute, CUBLAS_GEMM_DEFAULT));
+        reduction_guard.restore();
         int total = rows * cout;
         jt_lt_add_bias<{kt}><<<(total + 255) / 256, 256>>>(out0_p, in2_p, total, cout);
     }}
@@ -528,6 +540,8 @@ def _gemm_source(kind, rows, cin, cout, dtype, fold_bias=False):
     const float alpha = 1.0f, beta = 0.0f;
     cublasLtHandle_t lt = jt_lt_handle();
     int tier = {"jittor::float32_matmul_tier()" if dtype == "float32" else "0"};
+    int reduction_policy = {"jittor::bf16_reduction_policy()" if dtype == "bfloat16" else "0"};
+    int choice_slot = (tier < 0 || tier > 2 ? 0 : tier) * 3 + reduction_policy;
     cublasComputeType_t compute = tier == jittor::F32_HIGH ? CUBLAS_COMPUTE_32F_FAST_TF32
         : tier == jittor::F32_MEDIUM ? CUBLAS_COMPUTE_32F_FAST_16BF : CUBLAS_COMPUTE_32F;
     cublasLtMatmulDesc_t op = nullptr;
@@ -551,14 +565,15 @@ def _gemm_source(kind, rows, cin, cout, dtype, fold_bias=False):
                               out0_p, lc, out0_p, lc, algo, ws, wsize, cudaStreamPerThread);
     }};
 
-    static JtLtChoice choices[3];
-    JtLtChoice& choice = choices[tier < 0 || tier > 2 ? 0 : tier];
+    static JtLtChoice choices[9];
+    JtLtChoice& choice = choices[choice_slot];
     if (!choice.ready) {{
         choice.ready = true;
         cublasLtMatmulPreference_t pref = nullptr;
         cublasLtMatmulPreferenceCreate(&pref);
         cublasLtMatmulPreferenceSetAttribute(
             pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsize, sizeof(wsize));
+        jittor::cublaslt_bf16_reduction_preference(pref, reduction_policy);
         cublasLtMatmulHeuristicResult_t cand[{_CANDIDATES}];
         int found = 0;
         cublasLtMatmulAlgoGetHeuristic(lt, op, la, lb, lc, lc, pref,
@@ -586,12 +601,14 @@ def _gemm_source(kind, rows, cin, cout, dtype, fold_bias=False):
     }}
 
     if (choice.usable) {{
-        once(&choice.algo);
+        checkCudaErrors(once(&choice.algo));
     }} else {{
         cublasHandle_t h = jt_blas_handle();
-        cublasGemmEx(h, {ta}, {tb}, {m}, {n}, {k}, &alpha,
+        jittor::CublasBf16ReductionGuard reduction_guard(h, {"true" if dtype == "bfloat16" else "false"});
+        checkCudaErrors(cublasGemmEx(h, {ta}, {tb}, {m}, {n}, {k}, &alpha,
                      {a}, {ct}, {lda}, {b}, {ct}, {ldb}, &beta, out0_p, {ct}, {ldc},
-                     compute, CUBLAS_GEMM_DEFAULT);
+                     compute, CUBLAS_GEMM_DEFAULT));
+        reduction_guard.restore();
         {column_sum}
     }}
 
@@ -739,17 +756,80 @@ def lt_linear_train_cuda(x, weight, bias=None):
     return _LtLinearProduct.apply(x, weight, bias) + bias.detach()
 
 
-def lt_linear_cuda(x, weight, bias):
-    """`x @ weight.T + bias` in one kernel, or None if this cannot serve it.
+def _supports_full_reduction_bf16_backward(x, weight, bias):
+    # This explicit mode uses the same FP32-reduction Lt forward regardless
+    # of autograd eligibility. Other dtypes and the default mode keep their
+    # established routes. The native backward below is classic cuBLAS, so it
+    # does not accept the separate no-split-K policy.
+    return (isinstance(x, jt.Var) and isinstance(weight, jt.Var)
+            and isinstance(bias, jt.Var) and not jt.flags.amp_reg
+            and all(_jittor_dtype_name(v.dtype) == "bfloat16"
+                    for v in (x, weight, bias))
+            and jt.core.bf16_reduction_state() == 1
+            and get_library_ops("cublas") is not None
+            and _output_requires_grad(x, weight, bias)
+            and _supports(x, weight, bias, allow_grad=True))
 
-    No reshape on either side. A dense rank-3 activation is already the
-    [rows, cin] matrix the GEMM wants, and the output shape is declared
-    directly -- flattening and unflattening instead added two operators per
-    layer, which on a 128-token prefill cost more than the kernel saved
-    (2.90 -> 3.03 ms).
-    """
-    if not _supports(x, weight, bias):
-        return None
+
+class _FullReductionBf16Linear(jt.Function):
+    """Lt bias epilogue with the existing native accumulator's adjoint."""
+
+    def execute(self, x, weight, bias):
+        self.precision_snapshot = jt.core._get_float32_precision()
+        self.saved = (x, weight, bias)
+        self.wants = tuple(not v.is_stop_grad() for v in self.saved)
+        self.cublas_ops = get_library_ops("cublas")
+        return _lt_linear_forward(x, weight, bias)
+
+    def grad(self, grad):
+        if grad is None:
+            return None, None, None
+        x, weight, bias = self.saved
+        # Match the old BF16 accumulator graph, including its cast boundary:
+        # output BF16 -> FP32 cotangent; GEMM adjoints cast it back to BF16,
+        # whereas the bias reduction stays FP32 until the bias-cast adjoint.
+        # These are native differentiable ops, and Function rebinds saved
+        # inputs to their original graphs for higher-order derivatives.
+        core = jt.core
+        previous_precision = core._get_float32_precision()
+        # A frontend callback can re-read mutable Torch flags before entering
+        # this method. Native Var scopes leave precision untouched, so all
+        # adjoints below retain the forward's captured policy, even if those
+        # flags changed between forward and backward.
+        frontend_token = core._set_tensor_frontend_type(jt.Var)
+        try:
+            core._reset_float32_precision(self.precision_snapshot)
+            with jt.flag_scope(amp_reg=0):
+                wide = grad.float32()
+                gemm_grad = wide.bfloat16().contiguous()
+                ops = self.cublas_ops
+                dx = (ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
+                      .reshape(x.shape)) if self.wants[0] else None
+                dw = ops.cublas_matmul(gemm_grad, x.contiguous(), True, False, False) \
+                    if self.wants[1] else None
+                db = wide.sum(tuple(range(wide.ndim - 1))).cast(bias.dtype) \
+                    if self.wants[2] else None
+        finally:
+            # Restore precision while the native frontend is still active.
+            try:
+                core._reset_float32_precision(previous_precision)
+            finally:
+                core._reset_tensor_frontend_type(frontend_token)
+        return dx, dw, db
+
+
+def lt_linear_cuda(x, weight, bias):
+    """Fused bias Linear, with a native backward in explicit BF16 full reduction."""
+    if _supports(x, weight, bias):
+        return _lt_linear_forward(x, weight, bias)
+    if _supports_full_reduction_bf16_backward(x, weight, bias):
+        return _FullReductionBf16Linear.apply(x, weight, bias)
+    return None
+
+
+def _lt_linear_forward(x, weight, bias):
+    # Dense leading axes are already the GEMM's [rows, cin] matrix; the
+    # output preserves them without extra flatten/unflatten graph nodes.
     shape = [int(d) for d in x.shape]
     cout = int(weight.shape[0])
     cin = int(weight.shape[1])

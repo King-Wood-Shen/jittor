@@ -3,6 +3,9 @@ from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 import jittor as jt
 from jittor import nn
 from ...types import _dtype_to_str
+from ...frontend import tensor_frontend
+from functools import update_wrapper
+from inspect import signature
 
 def _pixel_shuffle(input, upscale_factor):
     r = upscale_factor
@@ -76,6 +79,15 @@ from ...context import get_install_context
 from types import MappingProxyType
 from .loss_modules import LOSS_CLASSES, PixelShuffle, PixelUnshuffle
 from .extra_api import _adapt_extra
+
+def _linear(input, weight, bias=None):
+    # Selection happens in Python before the first tensor operation can enter
+    # its own frontend scope. Seed the operation policy at this API boundary.
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_linear"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias)
+
 
 def _softmax(input, dim=-1, _stacklevel=3, dtype=None):
     _context = get_install_context(jt)
@@ -274,7 +286,17 @@ def _install_functional(ctx):
     if hasattr(nn, "log_softmax"):
         _jt_log_softmax = nn.log_softmax
         F.log_softmax = _log_softmax
-    if hasattr(nn, "linear"): F.linear = nn.linear
+    if hasattr(nn, "linear"):
+        # Always retain the canonical native function, even on reinstallation;
+        # F.linear may already be this adapter. Keep its Torch argument names
+        # while exposing the original implementation for introspection.
+        _jt_linear = nn.linear
+        linear_signature = signature(_linear, follow_wrapped=False)
+        update_wrapper(_linear, _jt_linear,
+                       assigned=("__name__", "__qualname__", "__doc__", "__annotations__"),
+                       updated=())
+        _linear.__signature__ = linear_signature
+        F.linear = _linear
     if hasattr(nn, "interpolate"):
         # torch.nn.functional.interpolate defaults to mode='nearest', but
         # jittor.nn.interpolate defaults to 'bilinear'. Code that omits the
@@ -377,6 +399,7 @@ def _install_functional(ctx):
         "loss_functions": MappingProxyType(_loss_functions),
         "_jt_softmax": locals().get("_jt_softmax"),
         "_jt_log_softmax": locals().get("_jt_log_softmax"),
+        "_jt_linear": locals().get("_jt_linear"),
         "_jt_interpolate": locals().get("_jt_interpolate"),
         "_jt_ce": locals().get("_jt_ce"),
         "_CNEG": locals().get("_CNEG"),

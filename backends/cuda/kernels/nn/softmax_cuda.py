@@ -2,6 +2,7 @@
 
 import jittor as jt
 from jittor import nn
+from jittor._core.dtypes import dtype_name
 from functools import lru_cache
 from jittor._runtime.backend_libraries import library_resource
 from jittor._runtime.dispatch import optional_kernel, select_kernel
@@ -72,7 +73,7 @@ CHECK(0 == cudaGetLastError());
 
 
 @lru_cache(maxsize=256)
-def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False):
+def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False):
     # The generated Function class and CUDA source depend only on the reduced
     # length and log mode. Building both inside every softmax call added tens of
     # microseconds of Python graph-construction overhead even after the kernel
@@ -93,6 +94,26 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False):
     if length % tnum != 0:
         for_loop += f"if ((i*{tnum}+threadIdx.x)*{ILP} < len)\n"
 
+    # BF16 storage is packed as before, but subtraction/exp/division stay
+    # FP32 until the final output conversion, like the FP32 kernel.
+    work_type = "float" if bf16_opmath else "in0_type"
+    log_type = "float32" if bf16_opmath else "@in0_type"
+    load = f"vload<sizeof(in0_type)*{ILP}>(v[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);"
+    store = f"vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], v[i]);"
+    if bf16_opmath:
+        load = f"""{{
+            in0_type packed[{ILP}];
+            vload<sizeof(in0_type)*{ILP}>(packed, &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+            #pragma unroll
+            for (int j=0; j<{ILP}; j++) v[i][j] = float(packed[j]);
+        }}"""
+        store = f"""{{
+            in0_type packed[{ILP}];
+            #pragma unroll
+            for (int j=0; j<{ILP}; j++) packed[j] = in0_type(v[i][j]);
+            vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], packed);
+        }}"""
+
     class CodeSoftmax(jt.Function):
         def execute(self, x):
             self.save_vars = jt.code(x.shape, x.dtype, [x], cuda_header=f'''
@@ -106,9 +127,9 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
     __shared__ typename BlockReduce::TempStorage temp_storage;
 
     int id = blockIdx.x * len;
-    in0_type v[{per_thread}][{ILP}];
+    {work_type} v[{per_thread}][{ILP}];
     {for_loop}
-        vload<sizeof(in0_type)*{ILP}>(v[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        {load}
     // v[i] = x[id+i*{tnum}+threadIdx.x];
     float v1 = -INFINITY;
     {for_loop}
@@ -153,12 +174,12 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
             if (zero_neg_inf && !need_log && vmax == -INFINITY)
                 v[i][j] = 0.0f;
             else if (need_log)
-                v[i][j] = v[i][j] - @expand_op(log,@in0_type,vsum);
+                v[i][j] = v[i][j] - @expand_op(log,{log_type},vsum);
             else
                 v[i][j] = float(v[i][j])/vsum;
         }}
     {for_loop}
-        vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], v[i]);
+        {store}
 }}
 int len = in0->shape[in0->shape.size()-1];
 int bnum = in0->numel() / len;
@@ -296,7 +317,8 @@ CHECK(0 == cudaGetLastError());
 def _softmax_v1(a, log=False, zero_all_neg_inf=False, dim=-1):
     length = int(a.shape[-1])
     kind, threads = _softmax_schedule(length)
-    cls = (_softmax_v1_cls(length, bool(log), bool(zero_all_neg_inf))
+    cls = (_softmax_v1_cls(length, bool(log), bool(zero_all_neg_inf),
+                           dtype_name(a.dtype) == "bfloat16")
            if kind == "register" else
            _softmax_streaming_cls(threads, bool(log), bool(zero_all_neg_inf)))
     return cls()(a)

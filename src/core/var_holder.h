@@ -175,6 +175,9 @@ struct VarHolder {
     // @attrs(return_self)
     VarHolder* sync(bool device_sync = false, bool weak_sync = true);
 
+    // @pyjt(__get___is_meta_storage)
+    inline bool is_meta_storage() const { return var->flag(VarFlags::_meta_storage); }
+
     /**
      * Returns a numpy array copy of the Var.
      */
@@ -616,6 +619,8 @@ struct VarHolder {
 
     // @pyjt(__get___storage_address)
     inline uint64 storage_address() {
+        USER_CHECK(!var->flag(VarFlags::_meta_storage))
+            << "Cannot access storage of a meta tensor";
         // Materialize the tensor in its current placement without migrating
         // it merely to observe the first element's address.
         sync(true, false);
@@ -1125,6 +1130,14 @@ void migrate_all_to_cpu();
 // @pyjt(wrap_var_addr)
 inline VarHolder* wrap_var_addr(int64 addr) {
     return new VarHolder((Var*)addr);
+}
+
+// @pyjt(meta_empty)
+inline VarHolder* meta_empty(NanoVector shape, NanoString dtype=ns_float32) {
+    VarPtr value(shape, dtype);
+    value->set_flag(VarFlags::_meta_storage);
+    value->finish_pending_liveness();
+    return new VarHolder(move(value));
 }
 
 // @pyjt(reuse_np_array)

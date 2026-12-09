@@ -113,6 +113,9 @@ BACKEND_GRAD_COVERAGE = (
      "cuda_numpy"),
 
     # ---- CUDA, hand-written kernels as jt.Function. Real hardware here. ---
+    ("backends/cuda/kernels/cublas/lt_linear_cuda.py", "_FullReductionBf16Linear",
+     "tests/backends/cuda/test_bfloat16_linear_reduction_route.py::test_full_reduction_forward_masks_and_native_first_gradients",
+     "cuda_numpy"),
     ("backends/cuda/kernels/cublas/lt_linear_cuda.py", "_LtLinearProduct",
      "tests/nn/test_lt_linear_cuda.py::TestLtLinearTraining::test_gradients_match_the_cpu_in_every_dtype",
      "cuda_cpu_jittor"),

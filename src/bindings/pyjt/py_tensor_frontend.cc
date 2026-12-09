@@ -174,23 +174,33 @@ PyObject* current_tensor_placement_request() {
     return Py_BuildValue("(ii)", int(placement.device.backend), placement.device.index);
 }
 
-PyObject* set_float32_precision_context(int matmul, int cudnn) {
+PyObject* get_float32_precision_context() {
+    auto policy = current_float32_precision_policy();
+    PyObject* token = Py_BuildValue("(iii)", policy.matmul, policy.cudnn, policy.bf16);
+    if (!token) throw std::runtime_error("cannot create precision scope token");
+    return token;
+}
+
+PyObject* set_float32_precision_context(int matmul, int cudnn, int bf16) {
     USER_CHECK(matmul >= 0 && matmul <= 2 && cudnn >= 0 && cudnn <= 2)
         << "frontend precision tiers must be in [0, 2]";
+    USER_CHECK(bf16 >= -2 && bf16 <= BF16_NO_SPLIT_K)
+        << "BF16 reduction policy must be in [-2, 2]";
     auto previous = current_float32_precision_policy();
-    PyObject* token = Py_BuildValue("(ii)", previous.matmul, previous.cudnn);
+    PyObject* token = Py_BuildValue("(iii)", previous.matmul, previous.cudnn, previous.bf16);
     if (!token) throw std::runtime_error("cannot create precision scope token");
-    set_float32_precision_policy({matmul, cudnn});
+    set_float32_precision_policy({matmul, cudnn, bf16 == -2 ? previous.bf16 : bf16});
     return token;
 }
 
 void reset_float32_precision_context(PyObject* token) {
-    int matmul, cudnn;
-    if (!PyArg_ParseTuple(token, "ii", &matmul, &cudnn))
+    int matmul, cudnn, bf16 = -1;
+    if (!PyArg_ParseTuple(token, "ii|i", &matmul, &cudnn, &bf16))
         throw std::runtime_error("invalid precision scope token");
-    USER_CHECK(matmul >= -1 && matmul <= 2 && cudnn >= -1 && cudnn <= 2)
-        << "invalid previous precision tiers";
-    set_float32_precision_policy({matmul, cudnn});
+    USER_CHECK(matmul >= -1 && matmul <= 2 && cudnn >= -1 && cudnn <= 2
+               && bf16 >= -1 && bf16 <= BF16_NO_SPLIT_K)
+        << "invalid previous precision policy";
+    set_float32_precision_policy({matmul, cudnn, bf16});
 }
 
 namespace {
@@ -243,7 +253,7 @@ struct FrontendPolicy {
     bool has_autograd = false;
     long bits = 0;
     bool has_precision = false;
-    long matmul = 0, cudnn = 0;
+    long matmul = 0, cudnn = 0, bf16 = BF16_ALLOW_REDUCED;
     uint64 epoch = 0;
 };
 // Guarded by the GIL: apply_policy runs with it held (it may call Python).
@@ -285,21 +295,28 @@ FrontendPolicy read_frontend_policy(PyObject* type) {
     PyObject* precision = PyObject_CallObject(precision_getter, nullptr);
     Py_DECREF(precision_getter);
     if (!precision) throw std::runtime_error("cannot resolve frontend precision policy");
-    bool valid = PyTuple_Check(precision) && PyTuple_GET_SIZE(precision) == 2
-        && PyLong_Check(PyTuple_GET_ITEM(precision, 0)) && PyLong_Check(PyTuple_GET_ITEM(precision, 1));
+    bool valid = PyTuple_Check(precision)
+        && (PyTuple_GET_SIZE(precision) == 2 || PyTuple_GET_SIZE(precision) == 3)
+        && PyLong_Check(PyTuple_GET_ITEM(precision, 0)) && PyLong_Check(PyTuple_GET_ITEM(precision, 1))
+        && (PyTuple_GET_SIZE(precision) == 2 || PyLong_Check(PyTuple_GET_ITEM(precision, 2)));
     if (!valid) {
         Py_DECREF(precision);
-        USER_CHECK(valid) << "frontend precision policy requires two integer tiers";
+        USER_CHECK(valid) << "frontend precision policy requires two tiers and an optional BF16 reduction policy";
     }
     long matmul = PyLong_AsLong(PyTuple_GET_ITEM(precision, 0));
     long cudnn = PyLong_AsLong(PyTuple_GET_ITEM(precision, 1));
+    long bf16 = PyTuple_GET_SIZE(precision) == 3
+        ? PyLong_AsLong(PyTuple_GET_ITEM(precision, 2)) : BF16_ALLOW_REDUCED;
     Py_DECREF(precision);
     if (PyErr_Occurred()) throw std::runtime_error("invalid frontend precision tier");
     USER_CHECK(matmul >= 0 && matmul <= 2 && cudnn >= 0 && cudnn <= 2)
         << "frontend precision tiers must be in [0, 2]";
     policy.has_precision = true;
     policy.matmul = matmul;
+    USER_CHECK(bf16 >= BF16_ALLOW_REDUCED && bf16 <= BF16_NO_SPLIT_K)
+        << "frontend BF16 reduction policy must be in [0, 2]";
     policy.cudnn = cudnn;
+    policy.bf16 = bf16;
     return policy;
 }
 
@@ -371,11 +388,12 @@ PyObject* frontend_result_type(PyObject* actual_type) {
 
 void invalidate_frontend_policies() { frontend_policy_epoch++; }
 
-bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn) {
+bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn, int& bf16) {
     const FrontendPolicy& policy = frontend_policy(type);
     if (!policy.has_precision) return false;
     matmul = int(policy.matmul);
     cudnn = int(policy.cudnn);
+    bf16 = int(policy.bf16);
     return true;
 }
 
@@ -398,7 +416,7 @@ void PyTensorFrontendScope::apply_policy(PyObject* type, PyObject* candidate) {
     if (!policy.has_precision) return;
     previous_precision_ = current_float32_precision_policy();
     restore_precision_ = true;
-    set_float32_precision_policy({int(policy.matmul), int(policy.cudnn)});
+    set_float32_precision_policy({int(policy.matmul), int(policy.cudnn), int(policy.bf16)});
 }
 
 PyTensorFrontendScope::PyTensorFrontendScope()

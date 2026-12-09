@@ -15,6 +15,9 @@ history.
 ```{toctree}
 :maxdepth: 1
 
+2026-11-17-swift-loss-scale-qwen2-bounded-cuda.en
+2026-11-17-fused-adamw-fa124-mixed-dtype-cuda.en
+2026-11-06-custom-torch-optimizer-compat.en
 2026-11-01-vllm-runtime-integration.en
 2026-11-01-python-float-division.en
 2026-10-31-cuda-var-relay-decline.en

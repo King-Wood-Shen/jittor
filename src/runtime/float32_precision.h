@@ -53,12 +53,21 @@ DECLARE_FLAG(int, use_tensorcore);
 DECLARE_FLAG(int, cuda_allow_tf32);
 DECLARE_FLAG(int, cuda_allow_cudnn_tf32);
 
-// A frontend's explicit operation policy, or native FollowRuntime (-1/-1).
+// BF16's reduction policy is independent of the FP32 accumulation tier.
+// Keep the established scope/type name while capturing both in one Op policy.
+enum Bf16ReductionPolicy {
+    BF16_ALLOW_REDUCED = 0,
+    BF16_FULL_REDUCTION = 1,
+    BF16_NO_SPLIT_K = 2,
+};
+
+// A frontend's explicit operation policy; -1 follows native defaults.
 struct Float32PrecisionPolicy {
     int matmul = -1;
     int cudnn = -1;
+    int bf16 = -1;
     bool operator==(const Float32PrecisionPolicy& other) const {
-        return matmul == other.matmul && cudnn == other.cudnn;
+        return matmul == other.matmul && cudnn == other.cudnn && bf16 == other.bf16;
     }
     bool operator!=(const Float32PrecisionPolicy& other) const { return !(*this == other); }
 };
@@ -76,6 +85,14 @@ struct Float32PrecisionScope {
 
 // @pyjt(float32_precision_state)
 vector<string> float32_precision_state();
+
+inline int bf16_reduction_policy() {
+    int policy = current_float32_precision_policy().bf16;
+    return policy < 0 ? BF16_ALLOW_REDUCED : policy;
+}
+
+// @pyjt(bf16_reduction_state)
+int bf16_reduction_state();
 
 inline const char* float32_precision_tier_name(int tier) {
     switch (tier) {

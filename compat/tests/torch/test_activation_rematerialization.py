@@ -318,12 +318,15 @@ def test_failed_provider_is_not_retried_as_an_implicit_bystander(trigger):
             np.testing.assert_array_equal(snapshot(work), expected)
             np.testing.assert_array_equal(snapshot(good * 2), [14., 18.])
             assert not bad.is_finished
-            # Neither explicit retries, real dependencies nor sync_all may
-            # suppress the failed provider in order to make recovery pass.
+            # Explicit roots and real dependencies must retain their errors.
             expect_failure(lambda: bad.sync(True, False))
             dependent = bad + 1
             expect_failure(lambda: dependent.sync(True, False))
-            expect_failure(lambda: jt.sync_all(True))
+            # A global flush excludes already reported failed bystanders
+            # (KI-EXEC-017); it must neither replay nor repair this provider.
+            jt.sync_all(True)
+            assert not bad.is_finished
+            expect_failure(lambda: bad.sync(True, False))
             assert not bad.is_finished
             assert jt.core.backend_fallback_count() == before
             peak = jt.core.device_pool_stats(0)[2]

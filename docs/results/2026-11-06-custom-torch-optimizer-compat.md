@@ -1,17 +1,19 @@
-# Custom Torch optimizer compatibility and GaLore integration
+# 自定义 Torch 优化器兼容与 GaLore 集成
 
-The pinned ms-swift GaLore AdamW subclasses `torch.optim.Optimizer` and calls `super().__init__(params, defaults)` with a mapping. At the Jittor `0a23c2410cf3571e15200466b4caf4019f90d8cf` pin, the compat frontend forwarded that mapping to the native numeric learning-rate initializer. Swift's subsequent `LambdaLR` construction failed with `dict * float` before training began.
+[中文](2026-11-06-custom-torch-optimizer-compat.md) · [English](2026-11-06-custom-torch-optimizer-compat.en.md)
 
-The compat frontend now handles custom Optimizer defaults and state at the Torch API boundary while leaving native named optimizer initialization on its numeric learning-rate path. A real CUDA integration step also showed that Swift calls `Tensor.addcmul_` in its GaLore AdamW update; the shim had the out-of-place `addcmul` only. `Tensor.addcmul_` now uses the existing storage-preserving in-place owner.
+固定 ms-swift 的 GaLore AdamW 继承 `torch.optim.Optimizer`，向 `super().__init__(params, defaults)` 传入字典。在 Jittor `0a23c2410cf3571e15200466b4caf4019f90d8cf` 固定版本上，兼容前端将该字典传给原生数值学习率初始化器，随后 Swift 构造 `LambdaLR` 时在训练前报 `dict * float`。
 
-## Verification
+兼容前端现在在 Torch API 边界处理自定义 Optimizer 的 defaults 和 state，原生命名优化器继续使用数值学习率初始化路径。真实 CUDA 集成还发现 Swift 的 GaLore AdamW 更新会调用 `Tensor.addcmul_`，此前 shim 只有非原地 `addcmul`；现已通过既有的存储保持原地操作实现 `Tensor.addcmul_`。
 
-- `compat/tests/torch/test_optimizer_subclass_protocol.py`: 7 passed, 0 skipped on RTX 4090 / CUDA 12.2 / SM89.
-- Frozen downstream node `tests/integration/test_galore_cuda.py::test_galore_optimizer_projects_and_updates_selected_weights`: 1 passed on `cscg-qh04`, Slurm 157345, 2:05 elapsed. The test source and assertions were unchanged.
-- Two training steps completed with losses 0.0587035939 and 0.0573004968. For each of the 168 target parameters, gradients were finite and nonzero and weights changed. Rank-8 moment shapes were `(896, 8)`, `(8, 896)`, `(4864, 8)`, and `(8, 4864)`.
-- Jittor remained on CUDA and backend fallback stayed at 0. `checkpoint-2` was produced; its 16 file hashes were independently verified against the result receipt.
-- CUDA `numpy_code` SVD requires CuPy; the final attempt used an isolated `cupy-cuda12x==13.6.0` and `fastrlock==0.8.4` target. The pinned Jittor installation remained unchanged, and its existing CUDA cache was reused.
+## 验证
 
-The complete original failure trace, intermediate attempts and final result receipt are preserved in the downstream workspace under `artifacts/cuda-adaptation-board/evidence/CUDA-06/test-acceptance/galore/`.
+- `compat/tests/torch/test_optimizer_subclass_protocol.py`: 在 RTX 4090 / CUDA 12.2 / SM89 上 7 项通过、0 跳过。
+- 固定下游节点 `tests/integration/test_galore_cuda.py::test_galore_optimizer_projects_and_updates_selected_weights`: 在 `cscg-qh04` 的 Slurm 157345 中 1 项通过，耗时 2:05；保留原测试源码与断言。
+- 两步训练的 loss 为 0.0587035939 和 0.0573004968。168 个目标参数的梯度均有限且非零，权重均发生变化。rank-8 动量形状为 `(896, 8)`, `(8, 896)`, `(4864, 8)`, and `(8, 4864)`.
+- Jittor 始终使用 CUDA，backend fallback 保持 0。生成 `checkpoint-2`，其中 16 个文件的哈希已与结果回执独立核对。
+- CUDA `numpy_code` 的 SVD 需要 CuPy；最终尝试使用隔离的 `cupy-cuda12x==13.6.0` 与 `fastrlock==0.8.4` 目录。固定 Jittor 安装保持不变，复用其现有 CUDA 缓存。
 
-Scope is limited to this frozen, non-quantized FP32 Qwen2-0.5B recipe. Q-GaLore, other dtypes, devices and broader workloads were not tested.
+完整原始失败轨迹、中间尝试及最终结果回执保存在下游工作区 `artifacts/cuda-adaptation-board/evidence/CUDA-06/test-acceptance/galore/`.
+
+范围限定于该固定、非量化的 FP32 Qwen2-0.5B 配方。未测试 Q-GaLore、其他精度、设备或更广工作负载。

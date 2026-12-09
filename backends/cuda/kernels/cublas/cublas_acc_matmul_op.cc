@@ -12,6 +12,7 @@
 #include "cublas_acc_matmul_op.h"
 #include "cublas_wrapper.h"
 #include "cublas_compute_type.h"
+#include "cublas_reduction_policy.h"
 
 using namespace std;
 
@@ -98,6 +99,7 @@ void CublasAccMatmulOp::jit_run() {
         || b->dtype() == ns_float64 || c->dtype() == ns_float64;
 
     // a: [n,m], b: [m,k], c: [n,k]
+    CublasBf16ReductionGuard reduction_policy(handle_, has_bf16);
     CublasGemmMode mode = cublas_gemm_mode(has_fp16, has_bf16, has_fp64);
     auto computeType = mode.compute;
     auto algo = mode.algo;
@@ -123,6 +125,7 @@ void CublasAccMatmulOp::jit_run() {
     a->ptr<T>() + offset_a,get_dtype(a->dtype()), lda, beta_p,
     c->ptr<T>(),get_dtype(c->dtype()), k,
     computeType, algo));
+    reduction_policy.restore();
     // checkCudaErrors(cublas@op@@gemm(handle_, 
     // CUBLAS_OP_@Trans_b, CUBLAS_OP_@Trans_a, 
     // k, n, m, &alpha, 

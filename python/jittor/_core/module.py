@@ -54,6 +54,12 @@ class _WriteThroughDict(dict):
                     try: setattr(v, _flag, getattr(old, _flag))
                     except Exception: pass
         object.__setattr__(self._owner, k, v)
+    def update(self, *args, **kwargs):
+        # dict.update bypasses an overridden __setitem__; every replacement
+        # must reach the owning Module, including checkpoint/meta restoration.
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
     def __delitem__(self, k):
         super().__delitem__(k)
         if hasattr(self._owner, k):

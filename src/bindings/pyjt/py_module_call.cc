@@ -1132,13 +1132,15 @@ PyObject* module_call_native(PyObject* module, PyObject* args, PyObject* kwargs)
     int previous_policy = -1;
     PyObject* result = nullptr;
     try {
-        int matmul, cudnn;
-        if (!frontend_precision_tiers(info.tensor_type, matmul, cudnn)) {
+        int matmul, cudnn, bf16 = BF16_ALLOW_REDUCED;
+        if (!frontend_precision_tiers(info.tensor_type, matmul, cudnn, bf16)) {
             PyObjHolder tiers(PyObject_CallMethod(info.tensor_type, "_frontend_precision_policy", nullptr));
             matmul = int(PyLong_AsLong(PyTuple_GET_ITEM(tiers.obj, 0)));
             cudnn = int(PyLong_AsLong(PyTuple_GET_ITEM(tiers.obj, 1)));
+            if (PyTuple_GET_SIZE(tiers.obj) == 3)
+                bf16 = int(PyLong_AsLong(PyTuple_GET_ITEM(tiers.obj, 2)));
         }
-        set_float32_precision_policy({matmul, cudnn});
+        set_float32_precision_policy({matmul, cudnn, bf16});
         if (like_var && like_var->placement.explicit_backend)
             placement_token = set_tensor_placement_context(
                 int(like_var->placement.device.backend), std::max(like_var->device_id, 0));

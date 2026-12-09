@@ -93,7 +93,11 @@ def test_save_ignores_unrelated_failure_but_reports_real_dependencies():
             expect_failure(lambda: torch.save({'bad': bad}, io.BytesIO()))
             dependent = bad + 1
             expect_failure(lambda: torch.save({'dependent': dependent}, io.BytesIO()))
-            expect_failure(lambda: jt.sync_all(True))
+            # Global flushing excludes a reported failed bystander, while
+            # an explicit read must still fail after that recovery flush.
+            jt.sync_all(True)
+            assert not bad.is_finished
+            expect_failure(lambda: bad.sync(True, False))
             assert not bad.is_finished
             assert jt.core.backend_fallback_count() == before
             peak = jt.core.device_memory_peak(0)

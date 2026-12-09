@@ -35,6 +35,28 @@ def snapshot(tensor):
     return tensor.detach().cpu().numpy().copy()
 
 
+@pytest.mark.cuda
+def test_cuda_device_state_helpers_restore_bound_rng(native_device):
+    if native_device != "cuda":
+        pytest.skip("accelerator: CUDA checkpoint RNG state contract")
+    source = torch.ones(2, device=native_device)
+    host = torch.zeros(1, device="cpu")
+    saved = torch.cuda.get_rng_state(0).clone()
+    try:
+        devices, states = torch.utils.checkpoint.get_device_states(
+            {"nested": [source], "host": host})
+        assert source.device.type == "cuda"
+        assert devices == [source.get_device()] and len(states) == 1
+        expected = torch.rand(8, device=native_device)
+        expected_values = snapshot(expected)
+        torch.utils.checkpoint.set_device_states(devices, states, device_type="cuda")
+        actual = torch.rand(8, device=native_device)
+        assert actual.device == expected.device == source.device
+        np.testing.assert_array_equal(snapshot(actual), expected_values)
+    finally:
+        torch.cuda.set_rng_state(saved, 0)
+
+
 @pytest.mark.parametrize("metadata", [[], (), {"tag": 1}])
 def test_capture_releases_replay_tensors_without_cyclic_gc(native_device, metadata):
     from jittor.autograd._checkpoint_capture import Capture

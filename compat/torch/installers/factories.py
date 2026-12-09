@@ -350,6 +350,20 @@ def _constructor_adapter(name, orig, _accepts_dtype, *args, **kwargs):
     # map it onto the next positional slot (only full/full_like ever get it).
     if "fill_value" in kwargs:
         args = tuple(args) + (kwargs.pop("fill_value"),)
+    if name == "arange" and kwargs.get("dtype") is None:
+        # Native arange keeps integer ranges in int32. Torch instead infers
+        # int64 from all-integral bounds, and the default floating dtype when
+        # any bound/step is floating. Resolve before native construction;
+        # explicit None has the same inference contract as an omitted dtype.
+        bounds = args + tuple(kwargs[key] for key in ("start", "end", "step")
+                              if key in kwargs)
+        floating = any(
+            isinstance(value, (float, np.floating))
+            or (isinstance(value, jt.Var)
+                and _jittor_dtype_name(value.dtype) in
+                ("float16", "bfloat16", "float32", "float64"))
+            for value in bounds)
+        kwargs["dtype"] = _dtype_to_str(g.get_default_dtype()) if floating else "int64"
     _cast_to = None  # cast after construction when needed for torch dtype semantics
     if "dtype" not in kwargs and name in _DEFAULT_FLOAT_FACTORIES:
         default_dtype = _dtype_to_str(g.get_default_dtype())
