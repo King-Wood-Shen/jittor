@@ -58,6 +58,10 @@ void invalidate_frontend_policies();
 // scopes below read; false when the type publishes none.
 bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn, int& bf16);
 
+// Raw thread-local policy token, without resolving frontend defaults.
+// @pyjt(_get_float32_precision)
+PyObject* get_float32_precision_context();
+
 // @pyjt(_set_float32_precision)
 PyObject* set_float32_precision_context(int matmul, int cudnn, int bf16=-2);
 // @pyjt(_reset_float32_precision)

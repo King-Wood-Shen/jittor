@@ -174,6 +174,13 @@ PyObject* current_tensor_placement_request() {
     return Py_BuildValue("(ii)", int(placement.device.backend), placement.device.index);
 }
 
+PyObject* get_float32_precision_context() {
+    auto policy = current_float32_precision_policy();
+    PyObject* token = Py_BuildValue("(iii)", policy.matmul, policy.cudnn, policy.bf16);
+    if (!token) throw std::runtime_error("cannot create precision scope token");
+    return token;
+}
+
 PyObject* set_float32_precision_context(int matmul, int cudnn, int bf16) {
     USER_CHECK(matmul >= 0 && matmul <= 2 && cudnn >= 0 && cudnn <= 2)
         << "frontend precision tiers must be in [0, 2]";

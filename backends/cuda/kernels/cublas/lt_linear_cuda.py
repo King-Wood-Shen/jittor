@@ -775,6 +775,7 @@ class _FullReductionBf16Linear(jt.Function):
     """Lt bias epilogue with the existing native accumulator's adjoint."""
 
     def execute(self, x, weight, bias):
+        self.precision_snapshot = jt.core._get_float32_precision()
         self.saved = (x, weight, bias)
         self.wants = tuple(not v.is_stop_grad() for v in self.saved)
         self.cublas_ops = get_library_ops("cublas")
@@ -789,16 +790,31 @@ class _FullReductionBf16Linear(jt.Function):
         # whereas the bias reduction stays FP32 until the bias-cast adjoint.
         # These are native differentiable ops, and Function rebinds saved
         # inputs to their original graphs for higher-order derivatives.
-        with jt.flag_scope(amp_reg=0):
-            wide = grad.float32()
-            gemm_grad = wide.bfloat16().contiguous()
-            ops = self.cublas_ops
-            dx = (ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
-                  .reshape(x.shape)) if self.wants[0] else None
-            dw = ops.cublas_matmul(gemm_grad, x.contiguous(), True, False, False) \
-                if self.wants[1] else None
-            db = wide.sum(tuple(range(wide.ndim - 1))).cast(bias.dtype) \
-                if self.wants[2] else None
+        core = jt.core
+        previous_precision = core._get_float32_precision()
+        # A frontend callback can re-read mutable Torch flags before entering
+        # this method. Native Var scopes leave precision untouched, so all
+        # adjoints below retain the forward's captured policy, even if those
+        # flags changed between forward and backward.
+        frontend_token = core._set_tensor_frontend_type(jt.Var)
+        try:
+            core._reset_float32_precision(self.precision_snapshot)
+            with jt.flag_scope(amp_reg=0):
+                wide = grad.float32()
+                gemm_grad = wide.bfloat16().contiguous()
+                ops = self.cublas_ops
+                dx = (ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
+                      .reshape(x.shape)) if self.wants[0] else None
+                dw = ops.cublas_matmul(gemm_grad, x.contiguous(), True, False, False) \
+                    if self.wants[1] else None
+                db = wide.sum(tuple(range(wide.ndim - 1))).cast(bias.dtype) \
+                    if self.wants[2] else None
+        finally:
+            # Restore precision while the native frontend is still active.
+            try:
+                core._reset_float32_precision(previous_precision)
+            finally:
+                core._reset_tensor_frontend_type(frontend_token)
         return dx, dw, db
 
 

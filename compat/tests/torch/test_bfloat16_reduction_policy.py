@@ -114,18 +114,23 @@ def test_lt_algorithm_cache_separates_reduction_modes():
         outputs[key] = actual.copy()
 
 
-def test_restricted_linear_preserves_first_order_gradients():
+@pytest.mark.parametrize("shape", [(16, 32, 8), (32, 128, 128)])
+def test_restricted_linear_preserves_first_order_gradients(shape):
+    rows, cin, cout = shape
     rng = np.random.RandomState(1730)
-    a = _bf16(rng.normal(0, .5, (16, 32)))
-    b = _bf16(rng.normal(0, .2, (8, 32)))
-    x, weight, bias = _tensor(a, requires_grad=True), _tensor(b, requires_grad=True), _tensor(np.zeros(8), requires_grad=True)
+    a = _bf16(rng.normal(0, .5, (rows, cin)))
+    b = _bf16(rng.normal(0, .2, (cout, cin)))
+    x, weight, bias = _tensor(a, requires_grad=True), _tensor(b, requires_grad=True), _tensor(np.zeros(cout), requires_grad=True)
     torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
     loss = torch.nn.functional.linear(x, weight, bias).float().sum()
     torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = True
+    before = jt.core._get_float32_precision()
     loss.backward()
+    assert jt.core._get_float32_precision() == before
+    assert torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction is True
     references = (_bf16(np.broadcast_to(b.astype(np.float64).sum(0), a.shape)),
                   _bf16(np.broadcast_to(a.astype(np.float64).sum(0), b.shape)),
-                  np.full(8, 16, dtype=np.float32))
+                  np.full(cout, rows, dtype=np.float32))
     for value, expected in zip((x.grad, weight.grad, bias.grad), references):
         np.testing.assert_allclose(_host(value), expected, rtol=.016, atol=1e-4)
 
@@ -137,3 +142,18 @@ def test_cpu_placement_survives_bf16_precision_setting():
     result = torch.matmul(torch.tensor(a, device='cpu'), torch.tensor(b, device='cpu'))
     assert str(result.device) == 'cpu'
     np.testing.assert_allclose(result.numpy(), a @ b, rtol=1e-6, atol=1e-6)
+
+
+def test_raw_precision_snapshot_is_read_only_and_preserves_unset_fields():
+    frontend = jt.core._set_tensor_frontend_type(jt.Var)
+    previous = jt.core._get_float32_precision()
+    try:
+        for raw in [(-1, -1, -1), (0, 2, 1), (2, 1, 0)]:
+            jt.core._reset_float32_precision(raw)
+            assert jt.core._get_float32_precision() == raw
+            assert jt.core._get_float32_precision() == raw
+    finally:
+        try:
+            jt.core._reset_float32_precision(previous)
+        finally:
+            jt.core._reset_tensor_frontend_type(frontend)
