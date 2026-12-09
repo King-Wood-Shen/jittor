@@ -214,3 +214,10 @@ history.
 | [OpenMMLab installed-source training](2026-10-15-openmmlab-installed-source-training.en.md) | MMEngine/MMCV four limited L3; 462 arrays, three input kinds and three-step real train_step, full installed-source binding | 2026-10-15 |
 
 | [Transformers main-source re-verification](2026-10-16-transformers-main-source-training.en.md) | Independent 09e9 source, CPU/CUDA 160 workers total, 7854 array pairs, 20 limited L3; original B4 measurements not relabeled | 2026-10-16 |
+
+
+```{toctree}
+:maxdepth: 1
+
+2026-12-09-single-worker-dataloader-grad.en
+```
