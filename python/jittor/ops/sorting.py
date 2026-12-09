@@ -266,7 +266,7 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
                     # constant `ones` may still stay on the host, so use the
                     # active CUDA device unless `diff` was explicitly placed
                     # on the CPU.
-                    if (int(diff.placement_backend) != 0 and jt.flags.use_cuda
+                    if (diff.location() == 'device' and jt.flags.use_cuda
                             and leading.location() != 'device'):
                         leading = leading.to_device(int(diff.device_id))
                     keep = jt.concat([leading, diff], dim=0)
