@@ -87,7 +87,12 @@ class NativeOperation:
         # inference bias, so the explicit cast above alone is insufficient:
         # the sqrt op would otherwise be inferred back to float16.  Scope the
         # native op to AMP's prefer-float32 register for this promoted case.
-        with tensor_frontend(context.state["Var"], device=device):
+        # unique_consecutive allocates comparison/index intermediates. A
+        # factory-style frontend scope defaults to CPU even for a CUDA input;
+        # that ambient request outranks sorting.py's device_scope_like and
+        # mixes the two backends. This operation follows its input's device.
+        like = args[0] if self._operation_key == "unique_consecutive" and args else None
+        with tensor_frontend(context.state["Var"], device=device, like=like):
             if isinstance(implementation, type) and issubclass(implementation, context.native_backend.Function):
                 implementation = implementation()
             if promoted_integer_sqrt:
