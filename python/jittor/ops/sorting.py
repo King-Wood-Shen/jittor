@@ -242,35 +242,17 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
             out = flat
             group = jt.zeros([0], dtype='int64')
         else:
-            # boundary[i] == True where element i starts a new run.
-            #
-            # The leading True is derived from `flat` rather than written as
-            # `jt.ones([1], dtype='bool')`: `jt.ones` follows the *ambient*
-            # placement, so a run over a tensor that was placed explicitly
-            # (MiniMax-H3 builds its sigma schedule with `device="cpu"`) mixed
-            # two placements and `dispatch_context` rejected the concat.
-            # A self-equality of the one-element slice can be constant-folded
-            # onto the host, then concat/setitem mixes host and CUDA tensors.
-            # Allocate the boundary on the input's actual device; this also
-            # covers an implicit CUDA placement or a tensor moved to a device.
+            # Compare each element with its predecessor, mapping the first
+            # position to itself and marking it as a boundary separately.
+            # Constructing a leading bool and concatenating it with `diff`
+            # can allocate the concat destination on the host even when the
+            # comparison has selected CUDA: setitem then rejects the mixture.
+            # This expression keeps the boundary and comparison in one graph
+            # on the input's actual device, including explicit placements.
             with device_scope_like(flat):
-                leading = jt.ones([1], dtype='bool')
-                if n == 1:
-                    keep = leading
-                else:
-                    diff = flat[1:] != flat[:-1]
-                    # A constant broadcast can still materialize on the host
-                    # inside a CUDA scope.  concat's setitem requires its
-                    # leading element and the comparison on the same backend.
-                    # Both values can still be pending, so location() reports
-                    # "none" even though the comparison's selected backend is
-                    # CUDA.  Ask the dispatch context and explicitly copy the
-                    # constant boundary there before concat allocates from it.
-                    from .._runtime.dispatch import dispatch_context
-                    comparison = dispatch_context(diff)
-                    if comparison.backend == 'cuda':
-                        leading = leading.to_device(int(comparison.device_id))
-                    keep = jt.concat([leading, diff], dim=0)
+                positions = jt.index((n,), dim=0)
+                previous = positions - (positions > 0).int32()
+                keep = (positions == 0) | (flat != flat[previous])
             # group id of each input element = cumulative count of run-starts - 1
             group = keep.int32().cumsum(0) - 1   # 0-based group index per element
             out = flat[keep]
