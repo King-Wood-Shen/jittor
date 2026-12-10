@@ -250,7 +250,9 @@ def unique_consecutive(input, return_inverse=False, return_counts=False, dim=Non
             # This expression keeps the boundary and comparison in one graph
             # on the input's actual device, including explicit placements.
             with device_scope_like(flat):
-                positions = jt.index((n,), dim=0)
+                # Derive indices from the input: jt.index may select the
+                # process default backend even under device_scope_like.
+                positions = jt.ones_like(flat).int32().cumsum(0) - 1
                 previous = positions - (positions > 0).int32()
                 keep = (positions == 0) | (flat != flat[previous])
             # group id of each input element = cumulative count of run-starts - 1
