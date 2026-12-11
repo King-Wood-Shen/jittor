@@ -562,6 +562,10 @@ PyObject* activation_module(PyTypeObject* type, PyObject* dict, PyObject* x) {
         }
     }
     if (kernel_op_registered(relu ? "nn.relu" : "nn.silu")) return nullptr;
+    // Narrow SiLU rounds once after FP32 opmath in the functional owner.
+    // A narrow sigmoid followed by multiply adds an observable rounding step.
+    if (silu && (v->dtype() == ns_float16 || v->dtype() == ns_bfloat16))
+        return nullptr;
     static auto make_unary_mc = op_constructor<VarPtr, Var*, NanoString>("unary");
     if (relu) return wrap_like_input(x, make_unary_mc(v, ns_relu));
     // `x.sigmoid()` is the native unary unless a kernel is registered for it.
