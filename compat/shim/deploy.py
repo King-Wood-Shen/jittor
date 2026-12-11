@@ -13,6 +13,7 @@ It copies:
   - resources/torch/__init__.py             -> <site-packages>/torch/__init__.py
   - resources/stubs/<pkg>/**/*.py           -> <site-packages>/<pkg>/**/*.py
   - resources/torch_dist_info/*             -> <site-packages>/torch-<ver>.dist-info/*
+  - resources/torchvision_dist_info/*       -> <site-packages>/torchvision-<ver>.dist-info/*
   - resources/flash_attn_dist_info/*         -> <site-packages>/flash_attn-<ver>.dist-info/*
 
 Idempotent and safe to re-run after editing the packaged resources.
@@ -194,6 +195,22 @@ def _plan(target, resource_root=None):
     ops.append((
         flash_top_level,
         _destination(target, flash_version_dir, "top_level.txt"),
+    ))
+
+    vision_root = os.path.join(root, "torchvision_dist_info")
+    vision_meta = _required_source_file(
+        os.path.join(vision_root, "METADATA"), "torchvision metadata")
+    vision_top_level = _required_source_file(
+        os.path.join(vision_root, "top_level.txt"),
+        "torchvision top-level metadata",
+    )
+    vision_version_dir = "torchvision-%s.dist-info" % _safe_component(
+        _metadata_version(vision_meta, "torchvision metadata"), "version"
+    )
+    ops.append((vision_meta, _destination(target, vision_version_dir, "METADATA")))
+    ops.append((
+        vision_top_level,
+        _destination(target, vision_version_dir, "top_level.txt"),
     ))
 
     destinations = [destination for _source, destination in ops]
