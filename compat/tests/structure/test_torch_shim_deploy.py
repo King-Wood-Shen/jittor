@@ -2,7 +2,11 @@
 
 from __future__ import print_function
 
+import ast
 import contextlib
+import json
+import subprocess
+import sys
 import importlib.util
 import io
 import os
@@ -46,7 +50,18 @@ class TestTorchShimDeploy(unittest.TestCase):
         )
         (metadata_root / "top_level.txt").write_text("torch\n", encoding="utf-8")
 
+    def _write_torchvision_metadata(self, source):
+        metadata_root = source / "torchvision_dist_info"
+        metadata_root.mkdir(exist_ok=True)
+        (metadata_root / "METADATA").write_text(
+            "Name: torchvision\nVersion: 2.11.0\n", encoding="utf-8"
+        )
+        (metadata_root / "top_level.txt").write_text(
+            "torchvision\n", encoding="utf-8"
+        )
+
     def _write_flash_attn_metadata(self, source):
+        self._write_torchvision_metadata(source)
         metadata_root = source / "flash_attn_dist_info"
         metadata_root.mkdir()
         (metadata_root / "METADATA").write_text(
@@ -55,6 +70,64 @@ class TestTorchShimDeploy(unittest.TestCase):
         (metadata_root / "top_level.txt").write_text(
             "flash_attn\n", encoding="utf-8"
         )
+
+    def test_deployed_torchvision_is_discoverable_without_importing_framework(self):
+        target = self._deployed_target()
+        resources = Path(deploy_module.resources_root())
+        tree = ast.parse((resources / "stubs/torchvision/__init__.py").read_text())
+        versions = [ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "__version__"
+                            for t in node.targets)]
+        self.assertEqual(len(versions), 1)
+        # -I -S excludes installed oracle packages and user site directories.
+        source = """
+import importlib.util, importlib.metadata as metadata, json, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.find_spec("torchvision")
+print(json.dumps(dict(origin=spec.origin, version=metadata.version("torchvision"),
+    names=(metadata.packages_distributions()["torchvision"]
+           if hasattr(metadata, "packages_distributions") else None),
+    summary=metadata.metadata("torchvision")["Summary"],
+    loaded=[x for x in ("torch", "torchvision", "jittor") if x in sys.modules])))
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", source, str(target)],
+            check=True, capture_output=True, text=True,
+        )
+        result = json.loads(result.stdout)
+        self.assertEqual(result["origin"], str(target / "torchvision/__init__.py"))
+        self.assertEqual(result["version"], versions[0])
+        # packages_distributions was added to the stdlib in Python 3.10.
+        if sys.version_info >= (3, 10):
+            self.assertEqual(result["names"], ["torchvision"])
+        self.assertIn("facade", result["summary"])
+        self.assertEqual(result["loaded"], [])
+
+    def test_check_reports_missing_and_wrong_torchvision_metadata(self):
+        target = self._deployed_target()
+        metadata = next(target.glob("torchvision-*.dist-info/METADATA"))
+        metadata.write_text("Name: torchvision\nVersion: 0.0.0\n")
+        self.assertIn(("modified", str(metadata)), deploy_module.check_details(target)[1])
+        metadata.unlink()
+        self.assertIn(("missing", str(metadata)), deploy_module.check_details(target)[1])
+        deploy_module.deploy(target)
+        self.assertEqual(deploy_module.check_details(target)[1], [])
+
+    def test_plan_requires_torchvision_metadata_files(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "resources"
+            shutil.copytree(deploy_module.resources_root(), source)
+            metadata = source / "torchvision_dist_info/METADATA"
+            original = metadata.read_bytes()
+            metadata.unlink()
+            with self.assertRaisesRegex(RuntimeError, "torchvision metadata"):
+                deploy_module._plan(Path(temporary) / "target", resource_root=source)
+            metadata.write_bytes(original)
+            (metadata.parent / "top_level.txt").unlink()
+            with self.assertRaisesRegex(RuntimeError, "torchvision top-level metadata"):
+                deploy_module._plan(Path(temporary) / "target", resource_root=source)
 
     def test_resource_root_is_resolved_per_call(self):
         source = Path(deploy_module.__file__).resolve().parent / "resources"
