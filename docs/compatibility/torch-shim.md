@@ -132,3 +132,5 @@ jittor-torch-shim --check                    # 校验已部署的文件与源文
 Torchvision 发行元数据描述的是 Jittor 的 facade，版本与 facade 的 `__version__` 一致，
 不代表原生 Torchvision 发行版。包可被发现不等于全部 API 或模型已通过验收；
 真实处理器与所用设备上的原例仍须单独验证。缺失或内容被修改的元数据由 `--check` 报告。
+
+Torch 卷积构造遵循显式 `dtype`，未提供时使用前端默认浮点 dtype；`device` 决定参数放置。`Conv1d` 与 `Conv3d` 与既有 `Conv2d` 一样，在兼容构造入口完成转换，避免检查点加载前目标参数被固定为 FP32。原生 Jittor 构造器与卷积计算保持原实现。

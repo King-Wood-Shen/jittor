@@ -51,7 +51,9 @@ from .extra_api import (
     clip_grad_value_,
     embedding_init,
     linear_init,
+    conv1d_init,
     conv2d_init,
+    conv3d_init,
     pad_sequence,
     remove_weight_norm,
     spectral_norm,
@@ -493,6 +495,20 @@ def _install_nn_extras(nn, registry=None):
         conv2d_cls.__init__ = conv2d_init
         conv2d_cls._torch_dtype_patched = True
 
+    conv1d_cls = getattr(nn, "Conv1d", None)
+    if (conv1d_cls is not None and
+            not getattr(conv1d_cls, "_torch_dtype_patched", False)):
+        native_conv1d_init = conv1d_cls.__init__
+        conv1d_cls.__init__ = conv1d_init
+        conv1d_cls._torch_dtype_patched = True
+
+    conv3d_cls = getattr(nn, "Conv3d", None)
+    if (conv3d_cls is not None and
+            not getattr(conv3d_cls, "_torch_dtype_patched", False)):
+        native_conv3d_init = conv3d_cls.__init__
+        conv3d_cls.__init__ = conv3d_init
+        conv3d_cls._torch_dtype_patched = True
+
     embedding_cls = getattr(nn, "Embedding", None)
     if (embedding_cls is not None and
             not getattr(embedding_cls, "_torch_dtype_patched", False)):
@@ -506,7 +522,9 @@ def _install_nn_extras(nn, registry=None):
         "dropout_initializers": MappingProxyType(_dropout_initializers),
         "_jt_linear": locals().get("_jt_linear"),
         "native_linear_init": locals().get("native_linear_init"),
+        "native_conv1d_init": locals().get("native_conv1d_init"),
         "native_conv2d_init": locals().get("native_conv2d_init"),
+        "native_conv3d_init": locals().get("native_conv3d_init"),
         "native_embedding_init": locals().get("native_embedding_init"),
     })
 
