@@ -161,3 +161,5 @@ its `__version__`; it does not identify a native Torchvision release. Package
 discovery does not grant API or model acceptance. Real processor execution and
 the original case on its target device still require separate verification.
 `--check` reports missing or modified metadata files.
+
+Torch convolution construction honors an explicit `dtype`, otherwise the frontend default floating dtype; `device` controls parameter placement. Like the existing `Conv2d` path, the compatibility initializers for `Conv1d` and `Conv3d` convert parameters before checkpoint target discovery, avoiding unintended fixed-FP32 targets. Native Jittor constructors and convolution mathematics retain their existing implementations.

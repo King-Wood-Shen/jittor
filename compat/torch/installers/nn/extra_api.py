@@ -786,6 +786,23 @@ def linear_init(self, in_features, out_features, bias=True,
     self.to(device=device, dtype=target_dtype)
 
 
+def conv1d_init(self, *args, device=None, dtype=None, **kwargs):
+    """Preserve Torch construction dtype before checkpoint target discovery."""
+    context = get_install_context(jt)
+    native_init = context.state["nn_extra_native"]["native_conv1d_init"]
+    native_init(self, *args, device=device, dtype=dtype, **kwargs)
+    target_dtype = dtype if dtype is not None else context.target_namespace.get_default_dtype()
+    self.to(device=device, dtype=target_dtype)
+
+def conv3d_init(self, *args, device=None, dtype=None, **kwargs):
+    """Consume frontend placement/dtype absent from the native initializer."""
+    context = get_install_context(jt)
+    native_init = context.state["nn_extra_native"]["native_conv3d_init"]
+    native_init(self, *args, **kwargs)
+    target_dtype = dtype if dtype is not None else context.target_namespace.get_default_dtype()
+    self.to(device=device, dtype=target_dtype)
+
+
 def conv2d_init(self, *args, device=None, dtype=None, **kwargs):
     """Honor Torch's construction dtype before loading checkpoint weights.
 
