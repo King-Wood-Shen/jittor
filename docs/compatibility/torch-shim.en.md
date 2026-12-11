@@ -139,11 +139,12 @@ jittor-torch-shim --target /path/to/site-packages
 jittor-torch-shim --check                    # 校验已部署的文件与源文件一致
 ```
 
-It copies four things: `resources/torch/__init__.py` to
+It copies the following: `resources/torch/__init__.py` to
 `<site-packages>/torch/__init__.py`, `resources/stubs/<package>/**` to their
 respective top-level packages (`torchvision`, `torchaudio`, `torchdata`,
-`flash_attn`), and two distribution metadata entries,
-`torch-<version>.dist-info` and `flash_attn-<version>.dist-info` (so libraries
+`flash_attn`), and distribution metadata entries for
+`torch-<version>.dist-info`, `flash_attn-<version>.dist-info`, and
+`torchvision-<version>.dist-info` (so libraries
 that gate on version numbers can find them). The command is idempotent and can
 be re-run after changing bundled resources. **Do not copy only
 `resources/torch/__init__.py`** — the nested stub modules and interfaces are
@@ -154,3 +155,9 @@ After deployment it prints a verification command that reads `torch.__file__`,
 `torch.__torch_version__`, and `torch.version.__version__` — that is, the
 **Torch API level**, not the Jittor version exposed by `torch.__version__` on
 the same module.
+
+The Torchvision distribution metadata describes the Jittor facade and matches
+its `__version__`; it does not identify a native Torchvision release. Package
+discovery does not grant API or model acceptance. Real processor execution and
+the original case on its target device still require separate verification.
+`--check` reports missing or modified metadata files.

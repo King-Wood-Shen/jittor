@@ -73,6 +73,8 @@ class TestTorchShimStructure(unittest.TestCase):
             "compat/shim/resources/flash_attn_dist_info/METADATA",
             "compat/shim/resources/flash_attn_dist_info/top_level.txt",
             "compat/shim/resources/torch_dist_info/METADATA",
+            "compat/shim/resources/torchvision_dist_info/METADATA",
+            "compat/shim/resources/torchvision_dist_info/top_level.txt",
             "compat/shim/resources/torch/__init__.py",
         }
         flash_root = self.shim_root / "backends" / "flash_attention"

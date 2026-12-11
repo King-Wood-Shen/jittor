@@ -118,13 +118,17 @@ jittor-torch-shim --target /path/to/site-packages
 jittor-torch-shim --check                    # 校验已部署的文件与源文件一致
 ```
 
-它拷贝四样东西：`resources/torch/__init__.py` 到 `<site-packages>/torch/__init__.py`、
+它拷贝以下内容：`resources/torch/__init__.py` 到 `<site-packages>/torch/__init__.py`、
 `resources/stubs/<包>/**` 到各自的顶层包（`torchvision`、`torchaudio`、`torchdata`、
-`flash_attn`）、以及 `torch-<版本>.dist-info` 与 `flash_attn-<版本>.dist-info` 两份
-发行元数据（让按版本号做门控的库能查到）。命令是幂等的，改完随包资源后可以重跑。
+`flash_attn`）、以及 `torch-<版本>.dist-info`、`flash_attn-<版本>.dist-info` 和
+`torchvision-<版本>.dist-info` 发行元数据（让按版本号做门控的库能查到）。命令是幂等的，改完随包资源后可以重跑。
 **不要只复制 `resources/torch/__init__.py`**——嵌套的 stub 模块与接口是运行时契约的
 一部分，`--check` 会把缺失或内容不一致的文件逐条列出来。
 
 部署完成后它会打印一条校验命令，读的是 `torch.__file__`、`torch.__torch_version__`
 和 `torch.version.__version__`——即**Torch API 级别**，而不是同一个模块上
 `torch.__version__` 暴露的 Jittor 版本。
+
+Torchvision 发行元数据描述的是 Jittor 的 facade，版本与 facade 的 `__version__` 一致，
+不代表原生 Torchvision 发行版。包可被发现不等于全部 API 或模型已通过验收；
+真实处理器与所用设备上的原例仍须单独验证。缺失或内容被修改的元数据由 `--check` 报告。
