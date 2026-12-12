@@ -758,7 +758,20 @@ def _linear(input, weight, bias=None):
     if hasattr(weight, "ndim") and weight.ndim == 1:
         out = (input * weight).sum(-1)
         return out if bias is None else out + bias
+    # The frontend chooses a precision policy; the shared backend owns the
+    # GEMM and its differentiable implementation. Native nn.linear keeps its
+    # own default policy, including when both namespaces coexist.
+    from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import lt_linear_vendor_cuda
+    reduction = _context.target_namespace.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+    output = lt_linear_vendor_cuda(input, weight, bias, reduction_policy=reduction)
+    if output is not None:
+        return output
     return _jt_linear(input, weight, bias)
+
+
+def linear_execute(self, input):
+    context = get_install_context(jt)
+    return context.target_namespace.nn.functional.linear(input, self.weight, self.bias)
 
 
 def _upsample_bilinear(input, size=None, scale_factor=None):
