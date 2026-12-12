@@ -74,7 +74,7 @@ def _poisson_nll(input, target, log_input=True, full=False, size_average=None,
 
 from ...context import get_install_context
 from types import MappingProxyType
-from .loss_modules import LOSS_CLASSES, PixelShuffle, PixelUnshuffle
+from .loss_modules import LOSS_CLASSES, CrossEntropyLoss, PixelShuffle, PixelUnshuffle
 from .extra_api import _adapt_extra
 
 def _softmax(input, dim=-1, _stacklevel=3, dtype=None):
@@ -110,6 +110,44 @@ def _interpolate(input=None, size=None, scale_factor=None,
                            align_corners=ac)
 
 
+def _autocast_hard_cross_entropy(input, target, weight, ignore_index, reduction):
+    """Compose native log-softmax and FP32 NLL for narrow CUDA autocast.
+
+    Keep log-probabilities in the input dtype, as the CUDA composite Torch
+    operator does. Gathering before widening saves a full FP32 logits-sized
+    intermediate; each row contributes to exactly one gather index.
+    """
+    context = get_install_context(jt)
+    classes = int(input.shape[1] if input.ndim > 1 else input.shape[0])
+    if input.ndim > 2:
+        order = [0] + list(range(2, input.ndim)) + [1]
+        rows = input.transpose(order).reshape((-1, classes))
+    else:
+        rows = input.reshape((-1, classes))
+    with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+        indices = target.reshape((-1,))
+        keep = indices != ignore_index
+        safe = jt.ternary(keep, indices, jt.zeros_like(indices))
+        logp = context.state["nn_functional_native"]["_jt_log_softmax"](rows, dim=-1)
+        selected = logp.gather(1, safe.reshape((-1, 1))).reshape((-1,)).float32()
+        selected_weight = (jt.ones_like(selected) if weight is None
+                           else weight.float32()[safe])
+        losses = jt.ternary(keep, -selected * selected_weight, jt.zeros_like(selected))
+        if reduction == "none":
+            return losses.reshape(target.shape)
+        if reduction == "sum":
+            return losses.sum()
+        if reduction != "mean":
+            raise ValueError("invalid reduction: " + str(reduction))
+        count = keep.float32().sum()
+        norm = jt.ternary(keep, selected_weight, jt.zeros_like(selected_weight)).sum()
+        # All ignored: NaN mean with zero input gradients. Keep a finite
+        # denominator in the inactive branch so 0 * inf cannot poison them.
+        denominator = jt.ternary(count > 0, norm, jt.ones_like(norm))
+        mean = losses.sum() / denominator
+        return jt.ternary(count > 0, mean, jt.full_like(mean, float("nan")))
+
+
 def _cross_entropy(input, target, weight=None, size_average=None,
                    ignore_index=-100, reduce=None, reduction="mean",
                    label_smoothing=0.0):
@@ -140,6 +178,13 @@ def _cross_entropy(input, target, weight=None, size_average=None,
         return wloss.mean()        # torch divides the soft-target loss by N
     if not label_smoothing:
         ii = -100 if ignore_index is None else ignore_index
+        from ...amp import autocast_is_enabled
+        from jittor.nn.functional.loss import _legacy_reduction
+        reduction = _legacy_reduction(reduction, size_average, reduce)
+        if (input.device.type == "cuda"
+                and _jittor_dtype_name(input.dtype) in ("float16", "bfloat16")
+                and autocast_is_enabled("cuda")):
+            return _autocast_hard_cross_entropy(input, target, weight, ii, reduction)
         return _jt_ce(input, target, weight=weight, ignore_index=ii,
                       reduction=reduction)
     C = int(input.shape[1]) if input.ndim >= 2 else int(input.shape[-1])
@@ -321,6 +366,12 @@ def _install_functional(ctx):
         _loss_functions[template.functional_name] = getattr(F, template.functional_name)
         if not hasattr(nn, template.__name__):
             setattr(nn, template.__name__, _adapt_extra(template, ctx.registry))
+    # The native class calls native CE directly. The Torch class must share
+    # the public functional's autocast policy without replacing jt.nn's class.
+    _torch_ce_class = _adapt_extra(CrossEntropyLoss, ctx.registry)
+    nn.CrossEntropyLoss = _torch_ce_class
+    nn.modules.CrossEntropyLoss = _torch_ce_class
+    nn.modules.loss.CrossEntropyLoss = _torch_ce_class
     # pixel_shuffle / pixel_unshuffle (super-resolution, some VAE decoders): jittor's
     # functional lacks them. (N, C*r^2, H, W) <-> (N, C, H*r, W*r). Verified vs torch.
     if not hasattr(F, "pixel_shuffle"):
@@ -390,6 +441,6 @@ def _install_functional(ctx):
          "huber_loss", "kl_div", "margin_ranking_loss"), Fidelity.APPROXIMATE,
         "Reuses the canonical native loss implementation and supported argument subset")
     register_api_bindings(nn, "torch.nn",
-        tuple(template.__name__ for template in LOSS_CLASSES) + ("PixelShuffle", "PixelUnshuffle"),
+        tuple(template.__name__ for template in LOSS_CLASSES) + ("CrossEntropyLoss", "PixelShuffle", "PixelUnshuffle"),
         Fidelity.APPROXIMATE, "Module-owned layer implementations reuse native functionals; "
         "installation adapters preserve Tensor and parameter ownership")
