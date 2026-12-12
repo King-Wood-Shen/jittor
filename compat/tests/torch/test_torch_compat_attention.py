@@ -369,6 +369,50 @@ class TestSDPA(Base):
         ))
 
     @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
+    def test_native_flash_materializes_noncontiguous_gqa_inputs(self):
+        from jittor.compat.shim.backends import flash_attention as flashattn_jittor
+
+        backend = ModuleType("noncontiguous_gqa_flash_backend")
+        seen = []
+
+        def fake_flash(q, k, v, *args, **kwargs):
+            for tensor in (q, k, v):
+                tensor.sync()
+                values = tensor.numpy()
+                seen.append((tuple(tensor.shape), tuple(tensor._storage_strides()),
+                             values.dtype, values.tobytes(order="C")))
+            return jt.zeros(q.shape, dtype=q.dtype)
+
+        backend.flash_attn_func = fake_flash
+        # Starting in BHDL prevents the boundary's BHLD -> BLHD transpose
+        # from cancelling the input view and hiding preserve-format clone.
+        bases = (
+            np.arange(256, dtype=np.float16).reshape(1, 4, 32, 2),
+            (np.arange(192) + 512).astype(np.float16).reshape(1, 2, 32, 3),
+            (np.arange(192) + 1024).astype(np.float16).reshape(1, 2, 32, 3),
+        )
+        expected = [np.ascontiguousarray(x.transpose(0, 3, 1, 2)) for x in bases]
+        with jt.flag_scope(use_cuda=1), jt.no_grad(), \
+                mock.patch.object(flashattn_jittor, "load_backend_for",
+                                  return_value=(backend, None)), \
+                mock.patch.object(flashattn_jittor, "required", return_value=False), \
+                mock.patch.object(flashattn_jittor, "backend_name",
+                                  return_value="noncontiguous_gqa_flash_backend"):
+            q, k, v = [jt.array(x).permute(0, 1, 3, 2) for x in bases]
+            out = torch.nn.functional.scaled_dot_product_attention(q, k, v, enable_gqa=True)
+
+        self.assertEqual(len(seen), 3)
+        for actual, reference, strides in zip(
+                seen, expected,
+                ((256, 128, 32, 1), (192, 64, 32, 1), (192, 64, 32, 1))):
+            shape, actual_strides, dtype, payload = actual
+            self.assertEqual(shape, reference.shape)
+            self.assertEqual(actual_strides, strides)
+            self.assertEqual(dtype, reference.dtype)
+            self.assertEqual(payload, reference.tobytes(order="C"))
+        self.assertEqual(tuple(out.shape), (1, 4, 2, 32))
+
+    @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
     def test_native_flash_rejects_head_mismatch_without_gqa(self):
         from jittor.compat.shim.backends import flash_attention as flashattn_jittor
 

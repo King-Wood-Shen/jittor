@@ -86,35 +86,39 @@ class _CrossEntropyRows(jt.Function):
         if context.backend == "cuda":
             target = target.to_device(context.device_id)
             target_weight = target_weight.to_device(context.device_id)
-        self.narrow_dtype = (x.dtype if _jittor_dtype_name(x.dtype)
-                             in ("float16", "bfloat16") else None)
-        if self.narrow_dtype is not None:
-            x = x.float32()
-        # An ignored or out-of-range target still has to index somewhere; its
-        # weight is 0, so which column it reads does not matter.
-        safe = jt.ternary(target_weight != 0, target, jt.zeros_like(target))
-        # Spelled exactly as the composite did: under the Torch frontend
-        # `x.max(1)` is torch's (values, indices) pair.
-        top = x.max([1], keepdims=True)
-        lse = ((x - top).exp().sum([1], keepdims=True).log() + top).reshape((rows,))
-        picked = x.reindex([rows], ["i0", "@e0(i0)"], extras=[safe])
-        self.saved = (x, safe, lse, target_weight)
-        return (lse - picked) * target_weight
+        # Explicit FP32 loss arithmetic must survive ambient mixed precision.
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            self.narrow_dtype = (x.dtype if _jittor_dtype_name(x.dtype)
+                                 in ("float16", "bfloat16") else None)
+            if self.narrow_dtype is not None:
+                x = x.float32()
+            # An ignored or out-of-range target still has to index somewhere; its
+            # weight is 0, so which column it reads does not matter.
+            safe = jt.ternary(target_weight != 0, target, jt.zeros_like(target))
+            # Spelled exactly as the composite did: under the Torch frontend
+            # `x.max(1)` is torch's (values, indices) pair.
+            top = x.max([1], keepdims=True)
+            lse = ((x - top).exp().sum([1], keepdims=True).log() + top).reshape((rows,))
+            picked = x.reindex([rows], ["i0", "@e0(i0)"], extras=[safe])
+            self.saved = (x, safe, lse, target_weight)
+            return (lse - picked) * target_weight
 
     def grad(self, dloss):
         # Not cleared: a retain_graph backward may call grad() again.
-        x, safe, lse, target_weight = self.saved
-        scale = dloss * target_weight
-        # `scale` at each row's target column and 0 elsewhere, built by the
-        # reindex itself -- a one-hot from `index(1) == target` would
-        # materialise an [N, C] index grid first.
-        at_target = scale.reindex(x.shape, ["i0"], overflow_value=0,
-                                  overflow_conditions=["i1 != @e0(i0)"],
-                                  extras=[safe])
-        dx = (x - lse.broadcast(x, [1])).exp() * scale.broadcast(x, [1]) - at_target
-        if self.narrow_dtype is not None:
-            dx = dx.cast(self.narrow_dtype)
-        return dx, None, None
+        # Explicit FP32 loss arithmetic must survive ambient mixed precision.
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            x, safe, lse, target_weight = self.saved
+            scale = dloss * target_weight
+            # `scale` at each row's target column and 0 elsewhere, built by the
+            # reindex itself -- a one-hot from `index(1) == target` would
+            # materialise an [N, C] index grid first.
+            at_target = scale.reindex(x.shape, ["i0"], overflow_value=0,
+                                      overflow_conditions=["i1 != @e0(i0)"],
+                                      extras=[safe])
+            dx = (x - lse.broadcast(x, [1])).exp() * scale.broadcast(x, [1]) - at_target
+            if self.narrow_dtype is not None:
+                dx = dx.cast(self.narrow_dtype)
+            return dx, None, None
 
 
 def cross_entropy_loss(output, target, weight=None, ignore_index=None,reduction='mean'):
@@ -122,33 +126,35 @@ def cross_entropy_loss(output, target, weight=None, ignore_index=None,reduction=
                         ignore_index=ignore_index, reduction=reduction)
     if fast is not None:
         return fast
-    target_shape = target.shape
-    if len(output.shape) == 4:
-        c_dim = output.shape[1]
-        output = output.transpose((0, 2, 3, 1))
-        output = output.reshape((-1, c_dim))
+    # Explicit FP32 loss arithmetic must survive ambient mixed precision.
+    with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+        target_shape = target.shape
+        if len(output.shape) == 4:
+            c_dim = output.shape[1]
+            output = output.transpose((0, 2, 3, 1))
+            output = output.reshape((-1, c_dim))
 
-    target = target.reshape((-1, ))
-    target_weight = ((target >= 0) & (target < output.shape[1])).float32()
-    if weight is not None:
-        target_weight = target_weight * weight[target]
-    if ignore_index is not None:
-        target_weight = jt.ternary(
-            target==ignore_index,
-            jt.array(0).broadcast(target_weight).type_as(target_weight),
-            target_weight
-        )
+        target = target.reshape((-1, ))
+        target_weight = ((target >= 0) & (target < output.shape[1])).float32()
+        if weight is not None:
+            target_weight = target_weight * weight[target]
+        if ignore_index is not None:
+            target_weight = jt.ternary(
+                target==ignore_index,
+                jt.array(0).broadcast(target_weight).type_as(target_weight),
+                target_weight
+            )
 
-    loss = _CrossEntropyRows.apply(output, target, target_weight)
-    _check_reduction(reduction)
-    if reduction == 'sum':
-        return loss.sum()
-    if reduction == 'mean':
-        # Torch divides by the sum of selected class weights. That denominator
-        # may legitimately be negative; clamping it to a positive epsilon
-        # changes both the sign and scale of the result.
-        return loss.sum() / target_weight.sum()
-    return loss.reshape(target_shape)
+        loss = _CrossEntropyRows.apply(output, target, target_weight)
+        _check_reduction(reduction)
+        if reduction == 'sum':
+            return loss.sum()
+        if reduction == 'mean':
+            # Torch divides by the sum of selected class weights. That denominator
+            # may legitimately be negative; clamping it to a positive epsilon
+            # changes both the sign and scale of the result.
+            return loss.sum() / target_weight.sum()
+        return loss.reshape(target_shape)
 
 
 # PyTorch and older Jittor applications use this shorter spelling.  The native

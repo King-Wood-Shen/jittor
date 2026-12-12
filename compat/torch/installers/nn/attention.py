@@ -254,13 +254,12 @@ def _try_flash_scaled_dot_product_attention(query, key, value, attn_mask,
     heads, lq, head_dim = query_heads, int(q_shape[-2]), int(q_shape[-1])
     lk = int(k_shape[-2])
     q_axes = tuple(list(range(p)) + [p + 1, p, p + 2])
-    # Native flash-attn is an external C++/CUDA extension. Crossing that
-    # boundary with a lazy permute/reshape expression can leave the bridge
-    # holding transient metadata; clone materializes a stable row-major
-    # tensor while keeping the kernel path fused.
-    q_dense = query.permute(*q_axes).reshape((batch, lq, heads, head_dim)).clone()
-    k_dense = key.permute(*q_axes).reshape((batch, lk, key_heads, head_dim)).clone()
-    v_dense = value.permute(*q_axes).reshape((batch, lk, value_heads, head_dim)).clone()
+    # The external bridge exposes dense strides to FlashAttention. clone()
+    # preserves a dense transpose's storage layout, so materialize contiguous
+    # BSHD storage explicitly before crossing that ABI boundary.
+    q_dense = query.permute(*q_axes).reshape((batch, lq, heads, head_dim)).contiguous().clone()
+    k_dense = key.permute(*q_axes).reshape((batch, lk, key_heads, head_dim)).contiguous().clone()
+    v_dense = value.permute(*q_axes).reshape((batch, lk, value_heads, head_dim)).contiguous().clone()
     try:
         out = fn(
             q_dense, k_dense, v_dense, dropout, float(sf), bool(is_causal))
