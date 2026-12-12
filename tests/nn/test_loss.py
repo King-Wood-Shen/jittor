@@ -70,52 +70,6 @@ class TestLoss(unittest.TestCase):
         tc_y=tc_loss(torch.from_numpy(output), torch.from_numpy(target))
         assert np.allclose(jt_y.numpy(), tc_y.numpy())
     
-    def test_cross_entropy_preserves_fp32_opmath_under_amp(self):
-        # A real BF16-representable classification microstep exposed loss
-        # quantization and a non-zero row sum in the softmax gradient.
-        logits = np.array([[-1.1875, 1.5078125],
-                           [-1.3984375, 2.28125]], dtype=np.float32)
-        labels = np.array([0, 1], dtype=np.int32)
-        for rows in (2, 3):
-            logits = np.array([[-1.1875, 1.5078125],
-                               [-1.3984375, 2.28125],
-                               [0.75, -0.5]], dtype=np.float32)[:rows]
-            labels = np.array([0, 1, 0], dtype=np.int32)[:rows]
-            for dtype in ("float32", "bfloat16"):
-                for reduction in ("none", "sum", "mean"):
-                    for weighted in (False, True):
-                        for module in (False, True):
-                            for backward_inside_amp in (False, True):
-                                with self.subTest(dtype=dtype, reduction=reduction,
-                                                  weighted=weighted, module=module,
-                                                  backward_inside_amp=backward_inside_amp):
-                                    def evaluate(amp):
-                                        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
-                                            x = jt.array(logits).cast(dtype)
-                                            y = jt.array(labels)
-                                            weight = jt.array([0.75, 1.25]) if weighted else None
-                                        with jt.flag_scope(amp_reg=amp):
-                                            if module:
-                                                loss = jnn.CrossEntropyLoss(
-                                                    weight=weight, reduction=reduction,
-                                                    ignore_index=1 if weighted else None)(x, y)
-                                            else:
-                                                loss = jnn.cross_entropy_loss(
-                                                    x, y, weight=weight, reduction=reduction,
-                                                    ignore_index=1 if weighted else None)
-                                            self.assertEqual(str(loss.dtype), "float32")
-                                            if backward_inside_amp:
-                                                grad = jt.grad(loss, x)
-                                            self.assertEqual(jt.flags.amp_reg, amp)
-                                        if not backward_inside_amp:
-                                            grad = jt.grad(loss, x)
-                                        return loss.numpy(), grad.float32().numpy()
-
-                                    expected = evaluate(jt.amp_flags.disabled)
-                                    actual = evaluate(64)  # BF16 arithmetic policy.
-                                    np.testing.assert_array_equal(actual[0], expected[0])
-                                    np.testing.assert_array_equal(actual[1], expected[1])
-
     def test_cross_entropy_loss_v2(self):
         B = 100
         C = 5
@@ -333,6 +287,55 @@ class TestLossReductionContract(unittest.TestCase):
                     reduce=reduce).numpy()
                 np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-5)
 
+
+
+
+class TestCrossEntropyOpmath(unittest.TestCase):
+    def test_cross_entropy_preserves_fp32_opmath_under_amp(self):
+        # A real BF16-representable classification microstep exposed loss
+        # quantization and a non-zero row sum in the softmax gradient.
+        logits = np.array([[-1.1875, 1.5078125],
+                           [-1.3984375, 2.28125]], dtype=np.float32)
+        labels = np.array([0, 1], dtype=np.int32)
+        for rows in (2, 3):
+            logits = np.array([[-1.1875, 1.5078125],
+                               [-1.3984375, 2.28125],
+                               [0.75, -0.5]], dtype=np.float32)[:rows]
+            labels = np.array([0, 1, 0], dtype=np.int32)[:rows]
+            for dtype in ("float32", "bfloat16"):
+                for reduction in ("none", "sum", "mean"):
+                    for weighted in (False, True):
+                        for module in (False, True):
+                            for backward_inside_amp in (False, True):
+                                with self.subTest(dtype=dtype, reduction=reduction,
+                                                  weighted=weighted, module=module,
+                                                  backward_inside_amp=backward_inside_amp):
+                                    def evaluate(amp):
+                                        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+                                            x = jt.array(logits).cast(dtype)
+                                            y = jt.array(labels)
+                                            weight = jt.array([0.75, 1.25]) if weighted else None
+                                        with jt.flag_scope(amp_reg=amp):
+                                            if module:
+                                                loss = jnn.CrossEntropyLoss(
+                                                    weight=weight, reduction=reduction,
+                                                    ignore_index=1 if weighted else None)(x, y)
+                                            else:
+                                                loss = jnn.cross_entropy_loss(
+                                                    x, y, weight=weight, reduction=reduction,
+                                                    ignore_index=1 if weighted else None)
+                                            self.assertEqual(str(loss.dtype), "float32")
+                                            if backward_inside_amp:
+                                                grad = jt.grad(loss, x)
+                                            self.assertEqual(jt.flags.amp_reg, amp)
+                                        if not backward_inside_amp:
+                                            grad = jt.grad(loss, x)
+                                        return loss.numpy(), grad.float32().numpy()
+
+                                    expected = evaluate(jt.amp_flags.disabled)
+                                    actual = evaluate(64)  # BF16 arithmetic policy.
+                                    np.testing.assert_array_equal(actual[0], expected[0])
+                                    np.testing.assert_array_equal(actual[1], expected[1])
 
 
 if __name__ == "__main__":
