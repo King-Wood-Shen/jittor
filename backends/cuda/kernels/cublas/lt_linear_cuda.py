@@ -632,6 +632,12 @@ def lt_linear_wgrad_cuda(x, grad, fold_bias=True):
     rows = _rows_of(x)
     if not fold_bias:
         return lt_linear_gemm_cuda("dw", x, grad, rows, cin, cout)
+    if rows == 1:
+        # K=1 BGRADB can leave db unwritten on older cuBLASLt releases even
+        # when matmul reports success (fixed in CUDA 12.3 Update 1). There is
+        # no reduction for one row: db is exactly its upstream gradient.
+        dw = lt_linear_gemm_cuda("dw", x, grad, rows, cin, cout)
+        return dw, grad.reshape((cout,))
     dtype = _jittor_dtype_name(x.dtype)
     return jt.code([(cout, cin), (cout,)], [dtype, dtype], [x, grad], cuda_header=_WGRAD_HEADER,
                    cuda_src=_gemm_source("dw", rows, cin, cout, dtype, True))
