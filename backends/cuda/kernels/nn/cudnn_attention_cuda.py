@@ -112,9 +112,11 @@ def _warn_if_unusable():
     (36.4 against 88.4 ms) with nothing in the log to connect cause and effect.
     """
     try:
+        # Support depends on descriptors, not values. A cold probe must not
+        # consume the caller's training RNG before the real attention call.
         with jt.no_grad():
-            query = jt.randn((1, 2, 16, 64)).bfloat16().cuda()
-            key = jt.randn((1, 2, 16, 64)).bfloat16().cuda()
+            query = jt.zeros((1, 2, 16, 64)).bfloat16().cuda()
+            key = jt.zeros((1, 2, 16, 64)).bfloat16().cuda()
             usable = _supported(query, key, 0.125, False, False, None, 0)
     except Exception:
         return

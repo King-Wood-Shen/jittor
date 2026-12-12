@@ -16,6 +16,7 @@ the composite does.
 from _helpers import capability as _test_capability
 import importlib.util
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -63,6 +64,70 @@ class TestCudnnFusedAttention(unittest.TestCase):
         self.scope = jt.flag_scope(use_cuda=1)
         self.scope.__enter__()
         self.addCleanup(self.scope.__exit__, None, None, None)
+
+    def test_warning_probe_preserves_rng_for_all_support_outcomes(self):
+        backend = jt.compile_extern.get_library("curand", load=True)
+        device = int(jt.current_device())
+        jt.sync_all(True)
+        seed = int(backend.curand_generator_seed(device))
+        offset = int(backend.curand_generator_offset(device))
+        self.addCleanup(backend.curand_restore_state, device, seed, offset)
+        for answer in (True, False, "raises"):
+            with self.subTest(answer=answer):
+                seen = []
+
+                def supported(query, key, *args):
+                    # Materialize on CUDA: a stub that never reads the inputs
+                    # would let the old lazy random draws disappear untested.
+                    query.sync()
+                    key.sync()
+                    seen.append((tuple(query.shape), tuple(key.shape),
+                                 self.kernel._jittor_dtype_name(query.dtype),
+                                 int(query.device_id), int(key.device_id)))
+                    if answer == "raises":
+                        raise RuntimeError("synthetic support-query failure")
+                    return answer
+
+                jt.sync_all(True)
+                before = (int(backend.curand_generator_seed(device)),
+                          int(backend.curand_generator_offset(device)))
+                with mock.patch.object(self.kernel, "_supported", side_effect=supported) as call:
+                    # Call the helper directly even if a prior test has already
+                    # set _state["checked"]; a warm _library would skip it.
+                    self.kernel._warn_if_unusable()
+                jt.sync_all(True)
+                after = (int(backend.curand_generator_seed(device)),
+                         int(backend.curand_generator_offset(device)))
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(seen, [((1, 2, 16, 64), (1, 2, 16, 64),
+                                        "bfloat16", device, device)])
+                self.assertEqual(after, before)
+
+    def test_warning_probe_retains_real_support_decision_without_rng(self):
+        if self.kernel._library() is None:
+            self.skipTest("cuDNN attention library is unavailable")
+        backend = jt.compile_extern.get_library("curand", load=True)
+        device = int(jt.current_device())
+        jt.sync_all(True)
+        before = (int(backend.curand_generator_seed(device)),
+                  int(backend.curand_generator_offset(device)))
+        self.addCleanup(backend.curand_restore_state, device, *before)
+        self.kernel._supported_shapes.clear()
+        self.kernel._warn_if_unusable()
+        jt.sync_all(True)
+        # A swallowed support-query exception must not look like a pass.
+        self.assertEqual(len(self.kernel._supported_shapes), 1)
+        zero_answer = next(iter(self.kernel._supported_shapes.values()))
+        self.kernel._supported_shapes.clear()
+        with jt.no_grad():
+            query = jt.ones((1, 2, 16, 64)).bfloat16().cuda()
+            key = jt.ones((1, 2, 16, 64)).bfloat16().cuda()
+            one_answer = self.kernel._supported(query, key, 0.125, False, False, None, 0)
+        jt.sync_all(True)
+        self.assertEqual(one_answer, zero_answer)
+        after = (int(backend.curand_generator_seed(device)),
+                 int(backend.curand_generator_offset(device)))
+        self.assertEqual(after, before)
 
     def _ran_on_cudnn(self):
         # The kernel asks cuDNN once per shape; an answer of True is a call
