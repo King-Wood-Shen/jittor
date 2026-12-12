@@ -130,6 +130,59 @@ class TestSoftmaxCudaGrad(unittest.TestCase):
             grad = jt.grad((y * jt.array(cot_np)).sum(), x)
             return jt.fetch_sync([y, grad])
 
+    def test_bfloat16_log_softmax_frozen_native_values_and_gradient(self):
+        # Frozen two-class CUDA reference. Register-resident BF16 temporaries
+        # previously rounded the shift, log and backward product separately.
+        values = np.array([[-1.1875, 1.5078125],
+                           [-1.3984375, 2.28125]], dtype=np.float32)
+        expected = np.array([[-2.765625, -0.0654296875],
+                             [-3.703125, -0.02490234375]], dtype=np.float32)
+        expected_grad = np.array([[-0.46875, 0.46875],
+                                 [0.0123291015625, -0.01226806640625]], dtype=np.float32)
+        with jt.flag_scope(use_cuda=1, amp_reg=jt.amp_flags.disabled):
+            x = jt.array(values).bfloat16()
+            output = softmax_v1(x, log=True)
+            self.assertIsNotNone(output)
+            cotangent = jt.array([[-0.5, 0.0], [0.0, -0.5]]).bfloat16()
+            gradient = jt.grad((output * cotangent).sum(), x)
+            self.assertEqual(str(output.dtype), "bfloat16")
+            self.assertEqual(str(gradient.dtype), "bfloat16")
+            np.testing.assert_array_equal(output.float32().numpy(), expected)
+            np.testing.assert_array_equal(gradient.float32().numpy(), expected_grad)
+
+    def test_narrow_register_forward_rounds_float32_opmath_once(self):
+        rng = np.random.RandomState(20261212)
+        with jt.flag_scope(use_cuda=1, amp_reg=jt.amp_flags.disabled):
+            # Scalar-tail, 125-thread and aligned/vectorized ILP routes.
+            for length in (3, 125, 256):
+                values = rng.uniform(-4, 4, (2, length)).astype(np.float32)
+                for dtype in ("float16", "bfloat16"):
+                    x = jt.array(values).cast(dtype)
+                    for log in (False, True):
+                        with self.subTest(length=length, dtype=dtype, log=log):
+                            actual = softmax_v1(x, log=log)
+                            reference = softmax_v1(x.float32(), log=log).cast(dtype)
+                            self.assertIsNotNone(actual)
+                            np.testing.assert_array_equal(actual.float32().numpy(),
+                                                          reference.float32().numpy())
+
+    def test_bfloat16_normal_backward_uses_float32_products_and_reduction(self):
+        with jt.flag_scope(use_cuda=1, amp_reg=jt.amp_flags.disabled):
+            x = jt.array([[-0.875, 0.625, 1.75],
+                          [1.75, -0.875, 0.625]]).bfloat16()
+            cotangent = jt.array([[0.5, 1.0, 2.0],
+                                 [2.0, 0.5, 1.0]]).bfloat16()
+            output = softmax_v1(x)
+            gradient = jt.grad((output * cotangent).sum(), x)
+            # Different positive powers of two make this short row reduction
+            # exact in FP32. Use the actual rounded BF16 output, as backward
+            # must, rather than an unrounded high-precision softmax.
+            y = output.float32().numpy()
+            g = cotangent.float32().numpy()
+            reduced = np.sum(y * g, axis=-1, keepdims=True, dtype=np.float32)
+            expected = jt.array(y * (g - reduced)).bfloat16().float32().numpy()
+            np.testing.assert_array_equal(gradient.float32().numpy(), expected)
+
     def test_every_schedule_matches_an_exact_float64_reference(self):
         rng = np.random.RandomState(20260907)
         for length, kind, route in CASES:

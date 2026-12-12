@@ -132,12 +132,13 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
         for (int j=0; j<{ILP}; j++) {{
             if (zero_neg_inf && !need_log && vmax == -INFINITY) {{
                 v[i][j] = 0.0f;
-            }} else if (need_log) {{
-                v[i][j] = float(v[i][j]) - vmax;
-                v1 += expf(float(v[i][j]));
             }} else {{
-                v[i][j] = expf(float(v[i][j]) - vmax);
-                v1 += float(v[i][j]);
+                // Keep narrow input storage intact: shifting or exponentiating
+                // back into it rounds before the float32 row reduction.
+                float exponential = expf(float(v[i][j]) - vmax);
+                v1 += exponential;
+                if (!need_log && sizeof(in0_type) == sizeof(float))
+                    v[i][j] = exponential;
             }}
         }}
 
@@ -153,9 +154,14 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
             if (zero_neg_inf && !need_log && vmax == -INFINITY)
                 v[i][j] = 0.0f;
             else if (need_log)
-                v[i][j] = v[i][j] - @expand_op(log,@in0_type,vsum);
-            else
-                v[i][j] = float(v[i][j])/vsum;
+                v[i][j] = in0_type(float(v[i][j]) - vmax - logf(vsum));
+            else {{
+                // Recompute narrow exponentials rather than doubling the
+                // register array and spilling the large aligned ILP kernels.
+                float exponential = sizeof(in0_type) == sizeof(float)
+                    ? float(v[i][j]) : expf(float(v[i][j]) - vmax);
+                v[i][j] = in0_type(exponential / vsum);
+            }}
         }}
     {for_loop}
         vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], v[i]);
@@ -185,16 +191,16 @@ CHECK(0 == cudaGetLastError());
 __global__ void kernel(in0_type* x, in1_type* y, out0_type* z, int len) {{
     int id = blockIdx.x * len;
     in0_type vx[{per_thread}][{ILP}];
-    in0_type vy[{per_thread}][{ILP}];
+    in1_type vy[{per_thread}][{ILP}];
     {for_loop} {{
         vload<sizeof(in0_type)*{ILP}>(vx[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
-        vload<sizeof(in0_type)*{ILP}>(vy[i], &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        vload<sizeof(in1_type)*{ILP}>(vy[i], &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
     }}
     float v1 = 0;
     {for_loop} 
         #pragma unroll
         for (int j=0; j<{ILP}; j++)
-            v1 += {"float(vy[i][j]);" if log else "float(vx[i][j]*vy[i][j]);"}
+            v1 += {"float(vy[i][j]);" if log else "float(vx[i][j]) * float(vy[i][j]);"}
 
     typedef cub::BlockReduce<float, {tnum}> BlockReduce;
     __shared__ typename BlockReduce::TempStorage temp_storage;
@@ -208,8 +214,8 @@ __global__ void kernel(in0_type* x, in1_type* y, out0_type* z, int len) {{
         #pragma unroll
         for (int j=0; j<{ILP}; j++)
             vx[i][j] = {
-                "vy[i][j] - in0_type(expf(vx[i][j]) * reduce_var);" if log 
-                else "vx[i][j] * (vy[i][j] - in0_type(reduce_var));"
+                "in0_type(float(vy[i][j]) - expf(float(vx[i][j])) * reduce_var);" if log
+                else "in0_type(float(vx[i][j]) * (float(vy[i][j]) - reduce_var));"
             }
 
     {for_loop}
