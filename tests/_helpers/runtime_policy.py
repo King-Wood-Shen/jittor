@@ -1,5 +1,5 @@
 """Reversible policy scopes tied to unittest fixture lifetimes."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import wraps
 
 
@@ -34,3 +34,13 @@ def preserve_policy(backend, *names):
         cls.setUp = scoped_setup
         return cls
     return decorate
+
+
+@contextmanager
+def bf16_reduction_policy(jt, value):
+    """Restore all native precision settings after a BF16 reduction scope."""
+    token = jt.core._set_float32_precision(0, 0, value)
+    try:
+        yield
+    finally:
+        jt.core._reset_float32_precision(token)

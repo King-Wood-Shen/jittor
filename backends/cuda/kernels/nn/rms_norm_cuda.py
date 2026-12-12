@@ -110,13 +110,118 @@ _RMS_NORM_SOURCE = r"""
     """
 
 
+
+# Contiguous FP32 mean's vector-four reduction order (PyTorch 2.11
+# aten/native/cuda/Reduce.cuh). The inputs are BF16, but squaring and every
+# accumulation are FP32. Rows share a block; they never share a reduction.
+# The four-argument source factory is also used by the native Module shortcut:
+# choose row-dependent launch dimensions in CUDA host code, not its source key.
+# CodeOp lifts leading device functions only: keep preprocessor guards inside
+# the function and use the type support already provided by common headers.
+_BF16_RMS_NORM_SOURCE = r"""
+    __global__ static void rms_norm_bf16_ordered(
+            const in0_type* x, const in1_type* gamma, out0_type* y, int rows) {
+    #if !defined(IS_ROCM) && !defined(IS_COREX)
+        const int lane = threadIdx.x;
+        const int row = blockIdx.x * blockDim.y + threadIdx.y;
+        const int address = threadIdx.y * blockDim.x + lane;
+        __shared__ float partial[512];
+        __shared__ float inverse[512];
+        float sums[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (row < rows) {
+            for (int column = 4 * lane; column < %(hidden_size)d;
+                    column += 4 * blockDim.x) {
+                #pragma unroll
+                for (int item = 0; item < 4; ++item) {
+                    float value = static_cast<float>(
+                        x[row * %(hidden_size)d + column + item]);
+                    // Keep square and addition separate, like the original
+                    // materialized FP32 square then mean; no FMA contraction.
+                    sums[item] = __fadd_rn(sums[item], __fmul_rn(value, value));
+                }
+            }
+        }
+        float total = __fadd_rn(__fadd_rn(__fadd_rn(
+            sums[0], sums[1]), sums[2]), sums[3]);
+        partial[address] = total;
+        for (int offset = blockDim.x / 2; offset >= 32; offset >>= 1) {
+            __syncthreads();
+            if (lane < offset) {
+                total = __fadd_rn(total, partial[address + offset]);
+                partial[address] = total;
+            }
+        }
+        __syncthreads();
+        if (lane < 32) {
+            for (int offset = 16; offset > 0; offset >>= 1)
+                total = __fadd_rn(total, __shfl_down_sync(0xffffffff, total, offset));
+            if (lane == 0) {
+                float mean = __fmul_rn(total, 1.0f / %(hidden_size)d.0f);
+                inverse[threadIdx.y] = rsqrtf(__fadd_rn(mean, %(epsilon).9gf));
+            }
+        }
+        __syncthreads();
+        if (row < rows) {
+            for (int column = lane; column < %(hidden_size)d; column += blockDim.x) {
+                int index = row * %(hidden_size)d + column;
+                out0_type normalized = out0_type(__fmul_rn(
+                    static_cast<float>(x[index]), inverse[threadIdx.y]));
+                y[index] = out0_type(__fmul_rn(static_cast<float>(normalized),
+                                             static_cast<float>(gamma[column])));
+            }
+        }
+    #endif
+    }
+    """
+
+_ORDERED_RMS_LAUNCH = r"""
+    int rows = in0->num / %(hidden_size)d;
+    #if !defined(IS_ROCM) && !defined(IS_COREX)
+    if (std::is_same<in0_type, bfloat16>::value
+            && %(hidden_size)d >= 128 && %(hidden_size)d %% 4 == 0) {
+        // Pin the continuous F32 mean's block geometry while deriving it from
+        // this call's actual row count, including a single-token decode.
+        int columns = %(hidden_size)d / 4;
+        int column_power = 1, row_power = 1;
+        while (column_power < 512 && column_power * 2 <= columns) column_power *= 2;
+        while (row_power < 512 && row_power * 2 <= rows) row_power *= 2;
+        int width = column_power < 32 ? column_power : 32;
+        int height = row_power < 512 / width ? row_power : 512 / width;
+        width = column_power < 512 / height ? column_power : 512 / height;
+        rms_norm_bf16_ordered<<<(rows + height - 1) / height, dim3(width, height)>>>(
+            in0_p, in1_p, out0_p, rows);
+    } else
+    #endif
+    {
+        rms_norm<<<rows, %(threads)d>>>(in0_p, in1_p, out0_p);
+    }
+    CHECK(0 == cudaGetLastError());
+    """
+
+# Leave the legacy kernel and its numerical expressions intact for FP16/FP32
+# and non-vectorizable BF16. The output dtype selects the BF16-only branch.
+_RMS_NORM_CUDA_SOURCE = _BF16_RMS_NORM_SOURCE + _RMS_NORM_SOURCE.replace(
+    r"""    int rows = in0->num / %(hidden_size)d;
+    rms_norm<<<rows, %(threads)d>>>(in0_p, in1_p, out0_p);
+    CHECK(0 == cudaGetLastError());
+    """, _ORDERED_RMS_LAUNCH)
+
+
+_RMS_CUDA_BUILD = bool(getattr(jt.compiler, "is_cuda", False))
+
+
+def _rms_norm_inference_layout_supported(x, gamma):
+    return (not _RMS_CUDA_BUILD or _jittor_dtype_name(x.dtype) != "bfloat16"
+            or (x._storage_is_contiguous() and gamma._storage_is_contiguous()))
+
+
 def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
     """The CUDA source of the kernel below for one contract.
 
     Also what the native module call (`src/bindings/pyjt/py_module_call.cc`)
     builds the same operator from, so the two cannot drift apart.
     """
-    return cached_source(_RMS_NORM_SOURCE, {
+    return cached_source(_RMS_NORM_CUDA_SOURCE, {
         "epsilon": epsilon_value,
         "hidden_size": hidden_size,
         "threads": threads,
@@ -126,7 +231,8 @@ def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
 
 @native_rule("rms_norm_inference")
 def _rms_norm_supported(x, gamma, epsilon=1e-6):
-    return _rms_norm_contract(x, gamma, epsilon) is not None
+    return (_rms_norm_contract(x, gamma, epsilon) is not None
+            and _rms_norm_inference_layout_supported(x, gamma))
 
 
 @optional_kernel("nn.rms_norm.inference", ("cuda", "rocm_legacy", "corex_legacy"),
@@ -134,7 +240,7 @@ def _rms_norm_supported(x, gamma, epsilon=1e-6):
 def _rms_norm_cuda(x, gamma, epsilon=1e-6):
     """Inference-only fused CUDA RMSNorm, or ``None`` when unsupported."""
     contract = _rms_norm_contract(x, gamma, epsilon)
-    if contract is None:
+    if contract is None or not _rms_norm_inference_layout_supported(x, gamma):
         return None
     hidden_size, threads, warps, epsilon_value = contract
     cuda_src = _rms_norm_source(hidden_size, threads, warps, epsilon_value)

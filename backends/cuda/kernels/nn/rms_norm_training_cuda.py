@@ -350,3 +350,166 @@ def _supports_rms_norm_training(x, gamma, epsilon=1e-6):
 def _rms_norm_training_cuda(x, gamma, epsilon=1e-6):
     cls = _rms_norm_training_cuda_cls(int(x.shape[-1]), float(epsilon))
     return cls.apply(x, gamma)
+
+
+# BF16 frozen-affine training retains the public composite rounding order.
+# The old FP32/legacy implementation above remains registered independently.
+_ORDERED_BF16_MEAN_SOURCE = r'''
+__global__ static void ordered_row_mean(const float* x, float* out,
+                                      int rows, int columns, float factor) {
+    int lane=threadIdx.x, row=blockIdx.x*blockDim.y+threadIdx.y;
+    int address=threadIdx.y*blockDim.x+lane;
+    __shared__ float partial[512];
+    float sums[4]={0.f,0.f,0.f,0.f};
+    if(row<rows) {
+        for(int column=4*lane;column<columns;column+=4*blockDim.x) {
+            #pragma unroll
+            for(int item=0;item<4;item++)
+                sums[item]=__fadd_rn(sums[item],x[row*columns+column+item]);
+        }
+    }
+    float total=__fadd_rn(__fadd_rn(__fadd_rn(sums[0],sums[1]),sums[2]),sums[3]);
+    partial[address]=total;
+    for(int offset=blockDim.x/2;offset>=32;offset>>=1) {
+        __syncthreads();
+        if(lane<offset) {
+            total=__fadd_rn(total,partial[address+offset]);partial[address]=total;
+        }
+    }
+    __syncthreads();
+    if(lane<32) {
+        for(int offset=16;offset;offset>>=1)
+            total=__fadd_rn(total,__shfl_down_sync(0xffffffff,total,offset));
+        if(lane==0 && row<rows) out[row]=__fmul_rn(total,factor);
+    }
+}
+int columns=in0->shape[in0->shape.size()-1], rows=in0->num/columns;
+int column_power=1,row_power=1;
+while(column_power<512 && column_power*2<=columns/4)column_power*=2;
+while(row_power<512 && row_power*2<=rows)row_power*=2;
+int width=column_power<32?column_power:32;
+int height=row_power<512/width?row_power:512/width;
+width=column_power<512/height?column_power:512/height;
+ordered_row_mean<<<(rows+height-1)/height,dim3(width,height)>>>(in0_p,out0_p,rows,columns,1.0f/columns);
+CHECK(cudaGetLastError()==cudaSuccess);
+'''
+
+_DIRECT_BF16_RSQRT_SOURCE = r'''
+__global__ static void direct_rsqrt(const float* input,float* output,int count) {
+    for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<count;i+=gridDim.x*blockDim.x)
+        output[i]=rsqrtf(input[i]);
+}
+direct_rsqrt<<<(in0->num+255)/256,256>>>(in0_p,out0_p,in0->num);
+CHECK(cudaGetLastError()==cudaSuccess);
+'''
+
+
+class _OrderedBf16Mean(jt.Function):
+    def execute(self, value):
+        self.input_shape = tuple(value.shape)
+        self.factor = float(1.0 / self.input_shape[-1])
+        with jt.flag_scope(amp_reg=0):
+            return jt.code(self.input_shape[:-1] + (1,), "float32",
+                           [value.contiguous()],
+                           cuda_src=_ORDERED_BF16_MEAN_SOURCE)
+
+    def grad(self, gradient):
+        with jt.flag_scope(amp_reg=0):
+            return gradient.broadcast(self.input_shape) * self.factor
+
+
+class _DirectBf16Rsqrt(jt.Function):
+    def execute(self, value):
+        self.original_input = value
+        with jt.flag_scope(amp_reg=0):
+            return jt.code(value.shape, "float32", [value.contiguous()],
+                           cuda_src=_DIRECT_BF16_RSQRT_SOURCE)
+
+    def grad(self, gradient):
+        # Rebuild from the original graph so higher derivatives retain the
+        # normalization dependency rather than a detached saved CodeOp result.
+        with jt.flag_scope(amp_reg=0):
+            result = _DirectBf16Rsqrt.apply(self.original_input)
+            return (-0.5 * gradient) * result.pow(3)
+
+
+_ORDERED_BF16_SUM_SOURCE = _ORDERED_BF16_MEAN_SOURCE.replace("1.0f/columns", "1.0f")
+
+
+class _OrderedBf16Sum(jt.Function):
+    def execute(self, value):
+        self.input_shape = tuple(value.shape)
+        with jt.flag_scope(amp_reg=0):
+            return jt.code(self.input_shape[:-1] + (1,), "float32",
+                           [value.contiguous()], cuda_src=_ORDERED_BF16_SUM_SOURCE)
+
+    def grad(self, gradient):
+        with jt.flag_scope(amp_reg=0):
+            return gradient.broadcast(self.input_shape)
+
+
+class _Bfloat16RmsScale(jt.Function):
+    """FP32 normalization product with a fixed-order broadcast adjoint."""
+    def execute(self, value, inverse):
+        self.original_inputs = value, inverse
+        with jt.flag_scope(amp_reg=0):
+            return value * inverse
+
+    def grad(self, gradient):
+        value, inverse = self.original_inputs
+        with jt.flag_scope(amp_reg=0):
+            # Materialize the FP32 product before reducing: do not introduce
+            # a fused multiply-add or move the outer BF16 rounding boundary.
+            return (gradient * inverse,
+                    _OrderedBf16Sum.apply(gradient * value))
+
+
+class _Bfloat16RmsSquare(jt.Function):
+    """Keep the square's FP32 adjoint as a direct differentiable 2*x."""
+    def execute(self, value):
+        self.original_input = value
+        with jt.flag_scope(amp_reg=0):
+            return value.pow(2)
+
+    def grad(self, gradient):
+        with jt.flag_scope(amp_reg=0):
+            return (gradient * 2) * self.original_input
+
+
+def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
+    from jittor._core.dtypes import dtype_name
+    if not (isinstance(x, jt.Var) and isinstance(gamma, jt.Var)
+            and bool(getattr(jt.compiler, "is_cuda", False))
+            and jt.flags.use_cuda and not jt.flags.no_grad
+            and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
+            and dtype_name(x.dtype) == dtype_name(gamma.dtype) == "bfloat16"
+            and bool(x.requires_grad) and not bool(gamma.requires_grad)
+            and x._storage_is_contiguous() and gamma._storage_is_contiguous()):
+        return False
+    # Dispatch checks the shared actual device; reject explicit host operands
+    # even when the process-wide default for new tensors is CUDA.
+    if any(int(v.placement_backend) not in (-1, 1) for v in (x, gamma)):
+        return False
+    try:
+        shape = tuple(int(n) for n in x.shape)
+        eps = float(epsilon)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    # Wider generic multiply-adjoint reductions are not repeatable yet.
+    # Keep those shapes on the existing portable path.
+    return bool(shape and all(n > 0 for n in shape)
+                and 128 <= shape[-1] <= 1024 and shape[-1] % 4 == 0
+                and tuple(gamma.shape) == (shape[-1],)
+                and math.isfinite(eps) and eps > 0.0)
+
+
+@optional_kernel("nn.rms_norm.training", "cuda", dtypes=("bfloat16",),
+                 supports=_supports_bfloat16_rms_training, priority=10)
+def _bfloat16_rms_norm_training_cuda(x, gamma, epsilon=1e-6):
+    # Preserve HF's FP32 square/mean/epsilon, direct reciprocal square root,
+    # then the BF16 normalized-value cut before the frozen affine multiply.
+    with jt.flag_scope(amp_reg=0):
+        wide = x.float32()
+        mean = _OrderedBf16Mean.apply(_Bfloat16RmsSquare.apply(wide))
+        inverse = _DirectBf16Rsqrt.apply(mean + float(epsilon))
+        return gamma * _Bfloat16RmsScale.apply(wide, inverse).bfloat16()

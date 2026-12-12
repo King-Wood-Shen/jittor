@@ -5,6 +5,8 @@
 // file 'LICENSE.txt', which is part of this source code package.
 // ***************************************************************
 #include "core/var.h"
+#include <algorithm>
+#include <cctype>
 #include "codegen/opt/pass_manager.h"
 #include "ops/op_register.h"
 #include "codegen/opt/pass/replace_for_num_pass.h"
@@ -93,6 +95,72 @@ bool PassManager::check(Pass* pass) {
     return true;
 }
 
+// ArrayOp emits an output store before loop extraction. LoopToFunc clones
+// that statement into a device function but also leaves the original host
+// statement in jit_run. A materialized CUDA scalar must instead be initialized
+// once on the same stream BEFORE any consumer kernel. Operate on the scalar
+// producer's IR stores, not on the final generated-source string.
+static void materialize_cuda_scalars(OpCompiler* oc, KernelIR* ir) {
+    auto* fused = oc->op;
+    if (fused->execution_backend() != BackendId::Cuda) return;
+    for (size_t i=0; i<fused->ops.size(); ++i) {
+        Op* producer = fused->ops[i];
+        if (!producer->is_op(op_ids::array()) || producer->outputs().front()->num != 1)
+            continue;
+        Var* output = producer->outputs().front();
+        string pointer = "op" + S(i) + "_outputp";
+        string target = pointer + "[0]=";
+        vector<KernelIR*> host_stores, device_stores;
+        ir->dfs([&](unique_ptr<KernelIR>& node) {
+            if (node->type != KernelIRType::none || !node->has_attr(kir::code)) return;
+            string code = node->get_attr(kir::code);
+            code.erase(std::remove_if(code.begin(), code.end(),
+                [](unsigned char c) { return std::isspace(c); }), code.end());
+            if (!startswith(code, target) || code.size() <= target.size()
+                    || code[target.size()] == '=') return;
+            bool device = false;
+            for (KernelIR* parent=node->father; parent && parent != ir; parent=parent->father)
+                if (parent->type == KernelIRType::func
+                        && parent->get_attr(kir::dtype).find("__global__") != string::npos)
+                    device = true;
+            (device ? device_stores : host_stores).push_back(node.get());
+        });
+        if (host_stores.empty() && device_stores.empty()) continue;
+        bool stored_output = false;
+        for (const auto& entry : fused->vars)
+            if (entry.var == output && entry.type == 2) stored_output = true;
+        if (stored_output) {
+            ASSERT(!host_stores.empty()) << "CUDA scalar store lost its host initialization point";
+            string name = "jt_materialize_scalar_op" + S(i);
+            string type = output->dtype().to_cstring();
+            if (type != "bool") type = "jittor::" + type;
+            ir->push_back("__global__ static void " + name + "(" + type + "* destination, "
+                + type + " value) { destination[0] = value; }", &ir->before, true);
+            auto* first = host_stores.front();
+            // CPU scalars can be passed by value into a CUDA fusion. Follow
+            // the actual allocation, not the fusion's device, for writeback.
+            // A real output requires storage: never hide a missing allocation.
+            string variable = "op" + S(i) + "_output";
+            string value = variable + "v";
+            ir->push_front("#include <cstring>\n#include \"mem/allocator.h\"", &ir->before, true);
+            first->get_attr(kir::code) = "ASSERT(" + pointer + " && " + variable + "->allocator); "
+                + "if (" + variable + "->allocator->is_cuda()) { " + name
+                + "<<<1,1>>>(" + pointer + ", " + value + "); } else { "
+                + "std::memcpy(" + pointer + ", &" + value + ", sizeof(" + type + ")); }";
+            // Keep the statement visible to liveness/unused-definition
+            // analysis: raw nodes intentionally do not report identifier uses.
+            first->attrs.erase(kir::raw);
+            for (size_t n=1; n<host_stores.size(); ++n) host_stores[n]->erase();
+        } else {
+            // Purely internal scalar values are already passed by value/local
+            // substitution. They have no output storage to dereference.
+            for (auto* store : host_stores) store->erase();
+        }
+        // Do not let every thread of a consumer kernel race on that scalar.
+        for (auto* store : device_stores) store->erase();
+    }
+}
+
 void PassManager::run_passes() {
     auto& ir = *main_ir;
     const bool accelerator = oc->op->executes_on_accelerator();
@@ -144,6 +212,7 @@ void PassManager::run_passes() {
     run_pass<LoopToFuncPass>();
     run_pass<AssumeAlignedPass>();
     run_pass<ParallelPass>(generated_parallel);
+    if (generated_parallel) materialize_cuda_scalars(oc, main_ir);
     run_pass<AtomicTunerPass>(generated_parallel);
     run_pass<SharedReducePass>(generated_parallel);
     // After the atomic tuner has decided where the atomics go.

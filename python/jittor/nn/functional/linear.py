@@ -4,6 +4,7 @@ import jittor as jt
 from jittor._runtime.dispatch import register_kernel, select_kernel
 from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import (
     lt_linear_cuda as _lt_linear_cuda,
+    lt_linear_biasless_cuda as _lt_linear_biasless_cuda,
     lt_linear_train_cuda as _lt_linear_train_cuda,
     compute_dtype_name,
 )
@@ -23,6 +24,13 @@ def linear(x, weight, bias=None):
         # Diffusers' own Linear reaches this function directly, so the module
         # below is not where the fold has to live.
         fast = _lt_linear_cuda(x, weight, bias)
+        if fast is not None:
+            return fast
+    if bias is None:
+        # Explicit full-reduction BF16 uses the real two-input Lt product.
+        # Small products preserve classic forward/dX while qualifying their
+        # weight adjoint independently of the forward scheduling threshold.
+        fast = _lt_linear_biasless_cuda(x, weight)
         if fast is not None:
             return fast
     accumulator_kernel = (

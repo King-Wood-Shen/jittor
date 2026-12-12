@@ -404,6 +404,11 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
         self._num_workers = max(1, int(loader.num_workers or 0))
         prefetch = loader.prefetch_factor
         self._prefetch = max(1, int(prefetch if prefetch else 2))
+        # One compatibility worker is a thread: do not overlap its native
+        # no_grad preprocessing scope with caller-side training.
+        self._defer_single_worker_prefetch = self._num_workers == 1
+        if self._defer_single_worker_prefetch:
+            self._prefetch = 1
         self._timeout = float(loader.timeout or 0) or None
         self._pending = _collections_data.deque()
         base_seed = 0
@@ -444,6 +449,8 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
             self._pending.append(self._pool.submit(self._fetch, batch_indices))
 
     def __next__(self):
+        if self._defer_single_worker_prefetch and not self._pending:
+            self._fill()
         if not self._pending:
             self._shutdown()
             raise StopIteration
@@ -455,7 +462,8 @@ class _MultiProcessingDataLoaderIter(_BaseDataLoaderIter):
             raise RuntimeError(
                 "DataLoader timed out after %s seconds waiting for a "
                 "worker batch" % self._timeout)
-        self._fill()
+        if not self._defer_single_worker_prefetch:
+            self._fill()
         return batch
 
     def _shutdown(self):
@@ -556,8 +564,10 @@ def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
     def replay_context():
         return autocast(device_type=device, enabled=enabled, dtype=dtype, cache_enabled=cache_enabled)
 
-    return jt.autograd.checkpoint(fn, *args, preserve_rng_state=preserve_rng_state,
-                                  context_fn=replay_context, **kwargs)
+    from jittor.autograd.checkpoint import _checkpoint_impl
+    return _checkpoint_impl(fn, args, kwargs, preserve_rng_state=preserve_rng_state,
+                            context_fn=replay_context,
+                            grad_optional=jt.core._grad_optional_bf16_ready)
 
 
 def _get_checkpoint_device_states(g, *args):

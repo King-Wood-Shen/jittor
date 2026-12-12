@@ -317,7 +317,7 @@ def _backward_impl(self, gradient=None, retain_graph=None, create_graph=False, *
     # core entry point that preserves missing gradients explicitly.
     from ...autograd import _create_graph_scope
     with _create_graph_scope(create_graph):
-        grads = _owner.jt.core.grad_optional(self, leaves, retain_graph)
+        grads = _owner.jt.core._grad_optional_bf16_ready(self, leaves, retain_graph)
     grad_by_id = {}
     for p, gr in zip(leaves, grads):
         if gr is None:

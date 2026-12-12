@@ -292,7 +292,7 @@ def grad(outputs, inputs, grad_outputs=None, retain_graph=None,
         else bool(allow_unused)
     with _create_graph_scope(create_graph):
         with _backward_callbacks():
-            gs = list(jt.core.grad_optional(loss, ins, rg))
+            gs = list(jt.core._grad_optional_bf16_ready(loss, ins, rg))
     missing = [i for i, value in enumerate(gs) if value is None]
     if missing and materialize_grads:
         for i in missing:

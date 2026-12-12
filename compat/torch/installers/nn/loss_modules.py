@@ -20,6 +20,25 @@ class _FunctionalLoss(Module):
         return functions[self.functional_name](*inputs, **self._kw)
 
 
+class CrossEntropyLoss(Module):
+    functional_name = "cross_entropy"
+
+    def __init__(self, weight=None, size_average=None, ignore_index=-100,
+                 reduce=None, reduction="mean", label_smoothing=0.0):
+        super().__init__()
+        from jittor.nn.functional.loss import _legacy_reduction
+        self.register_buffer("weight", weight)
+        self.ignore_index = ignore_index
+        self.reduction = _legacy_reduction(reduction, size_average, reduce)
+        self.label_smoothing = label_smoothing
+
+    def execute(self, input, target):
+        functions = get_install_context(jt).state["nn_functional_native"]["loss_functions"]
+        return functions[self.functional_name](input, target, weight=self.weight,
+            ignore_index=self.ignore_index, reduction=self.reduction,
+            label_smoothing=self.label_smoothing)
+
+
 class HuberLoss(_FunctionalLoss):
     functional_name = "huber_loss"
     defaults = (("reduction", "mean"), ("delta", 1.0))
@@ -69,4 +88,4 @@ class PixelUnshuffle(PixelShuffle):
 
 
 LOSS_CLASSES = (HuberLoss, SmoothL1Loss, MarginRankingLoss, CosineEmbeddingLoss,
-                GaussianNLLLoss, NLLLoss)
+                GaussianNLLLoss, NLLLoss, CrossEntropyLoss)

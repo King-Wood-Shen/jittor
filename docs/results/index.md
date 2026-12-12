@@ -8,9 +8,12 @@
 被删除或归档，不在多个文件里重复维护；压缩过的报告只保留结论、最终数字、复现命令与
 未结事项，逐步的记录留在 Git 历史里。
 
+最新的 [CUDA BF16 两步训练验证](2026-12-12-cuda-bf16-two-step-training.md) 已完成 C 限定范围的 GPU 验收和必要 CPU 发布资格检查；报告保留完整 smoke 失败、host C++ 架构限制及源码绑定边界，不表示全库测试通过。
+
 ```{toctree}
 :maxdepth: 1
 
+2026-12-12-cuda-bf16-two-step-training
 2026-11-17-swift-loss-scale-qwen2-bounded-cuda
 2026-11-17-fused-adamw-fa124-mixed-dtype-cuda
 2026-11-06-custom-torch-optimizer-compat

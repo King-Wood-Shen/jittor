@@ -83,6 +83,7 @@ struct TensorOptions {
     ScalarType dtype_ = ScalarType::Float;
     DeviceType device_ = DeviceType::CUDA;
     bool has_dtype_ = false, has_device_ = false;
+    bool requires_grad_ = false;
     TensorOptions() {}
     TensorOptions(ScalarType s) : dtype_(s), has_dtype_(true) {}
     TensorOptions(Dtype d) : dtype_(d.st), has_dtype_(true) {}
@@ -92,7 +93,9 @@ struct TensorOptions {
     TensorOptions dtype(Dtype d) const { return dtype(d.st); }
     TensorOptions device(DeviceType d, int=0) const { TensorOptions o=*this; o.device_=d; o.has_device_=true; return o; }
     TensorOptions device(Device d) const { return device(d.type_); }
-    TensorOptions requires_grad(bool) const { return *this; }
+    TensorOptions requires_grad(bool enabled) const {
+        TensorOptions o=*this; o.requires_grad_=enabled; return o;
+    }
     TensorOptions pinned_memory(bool) const { return *this; }
     ScalarType dtype() const { return dtype_; }
     DeviceType device() const { return device_; }
@@ -180,6 +183,8 @@ namespace detail {
     void*    vh_device_ptr(jittor::VarHolder*);        // device ptr, no cpu-migrate
     int64_t  vh_ndim(jittor::VarHolder*);
     int64_t  vh_size(jittor::VarHolder*, int64_t d);
+    int64_t  vh_stride(jittor::VarHolder*, int64_t);
+    bool     vh_is_contiguous(jittor::VarHolder*);
     void     vh_shape(jittor::VarHolder*, std::vector<int64_t>& out);
     int64_t  vh_numel(jittor::VarHolder*);
     int64_t  vh_dsize(jittor::VarHolder*);
@@ -229,10 +234,7 @@ public:
     int64_t element_size() const { return detail::vh_dsize(vh_.get()); }
     int64_t size(int64_t d) const { return detail::vh_size(vh_.get(), d); }
     IntArrayRef sizes() const { IntArrayRef r; detail::vh_shape(vh_.get(), r.v); return r; }
-    int64_t stride(int64_t d) const {
-        int64_t nd = dim(); if (d < 0) d += nd; int64_t s = 1;
-        for (int64_t i = nd - 1; i > d; --i) s *= size(i); return s;
-    }
+    int64_t stride(int64_t d) const { return detail::vh_stride(vh_.get(), d); }
     ScalarType scalar_type() const { return detail::name_to_scalar(detail::vh_dtype_name(vh_.get())); }
     Dtype dtype() const { return Dtype(scalar_type()); }
     Device device() const {
@@ -248,7 +250,7 @@ public:
     // xatlas) check host-residency this way. Mirrors device().is_cpu(): reads the
     // Var's actual allocator residency (0=CPU) without force-migrating.
     bool is_cpu() const { return detail::vh_device_type(vh_.get()) == 0; }
-    bool is_contiguous() const { return true; }
+    bool is_contiguous() const { return detail::vh_is_contiguous(vh_.get()); }
     Tensor contiguous() const { return *this; }
     Tensor detach() const { return *this; }   // no autograd graph in this shim
     TensorOptions options() const {
@@ -341,9 +343,8 @@ Tensor argsort(const Tensor& self, int64_t dim = -1, bool descending = false);
 std::tuple<Tensor, Tensor> sort(const Tensor& self, int64_t dim = -1, bool descending = false);
 Tensor index_select(const Tensor& self, int64_t dim, const Tensor& index);
 inline Tensor reshape(const Tensor& self, IntArrayRef shape) { return self.reshape(shape); }
-inline void sum_out(Tensor&, const Tensor&, IntArrayRef) {
-    throw std::runtime_error("at::sum_out is not implemented in the Jittor torch shim");
-}
+// Bounded CUDA BF16/FP32 out reduction; shape/dtype/device are validated.
+Tensor& sum_out(Tensor& out, const Tensor& self, IntArrayRef dims);
 // at::_unique(self, sorted=true, return_inverse=false) -> (unique_values, inverse_indices)
 std::tuple<Tensor, Tensor> _unique(const Tensor& self, bool sorted = true, bool return_inverse = false);
 

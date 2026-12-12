@@ -34,10 +34,11 @@ vector<VarHolder*> _grad(VarHolder* loss, const vector<VarHolder*>& targets, boo
    return grads_hold;
 }
 
-vector<Maybe<VarHolder>> _grad_optional(
+static vector<Maybe<VarHolder>> grad_optional_impl(
     VarHolder* loss,
     const vector<VarHolder*>& targets,
-    bool retain_graph
+    bool retain_graph,
+    GradAccumulationOrder accumulation_order
 ) {
    loss->observe_alias_history();
    vector<Var*> vs;
@@ -46,7 +47,7 @@ vector<Maybe<VarHolder>> _grad_optional(
        v->observe_alias_history();
        vs.push_back(v->var);
    }
-   auto grads = grad(loss->var, vs, retain_graph, false);
+   auto grads = grad(loss->var, vs, retain_graph, false, accumulation_order);
    vector<Maybe<VarHolder>> grads_hold;
    grads_hold.reserve(targets.size());
    for (auto& grad : grads) {
@@ -56,6 +57,20 @@ vector<Maybe<VarHolder>> _grad_optional(
            grads_hold.emplace_back(nullptr);
    }
    return grads_hold;
+}
+
+vector<Maybe<VarHolder>> _grad_optional(
+    VarHolder* loss, const vector<VarHolder*>& targets, bool retain_graph
+) {
+    return grad_optional_impl(loss, targets, retain_graph,
+                              GradAccumulationOrder::Native);
+}
+
+vector<Maybe<VarHolder>> _grad_optional_bf16_ready(
+    VarHolder* loss, const vector<VarHolder*>& targets, bool retain_graph
+) {
+    return grad_optional_impl(loss, targets, retain_graph,
+                              GradAccumulationOrder::Bf16Ready);
 }
 
 } // jittor

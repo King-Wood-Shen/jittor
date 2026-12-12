@@ -1,11 +1,11 @@
 """Explicit BF16 full-reduction Lt forward retains native GEMM adjoints."""
-from contextlib import contextmanager
 import importlib
 import itertools
 
 import numpy as np
 import pytest
 from _helpers import capability as _test_capability
+from _helpers.runtime_policy import bf16_reduction_policy as _reduction_policy
 from _helpers.precision_reference import round_bfloat16 as _bf16
 
 pytestmark = pytest.mark.cuda
@@ -19,15 +19,6 @@ def _route_runtime():
         pytest.skip('CUDA runtime required')
     assert get_library_ops('cublas', load=True) is not None
     return jt, importlib.import_module('jittor.backends.cuda.kernels.cublas.lt_linear_cuda')
-
-
-@contextmanager
-def _reduction_policy(jt, value):
-    token = jt.core._set_float32_precision(0, 0, value)
-    try:
-        yield
-    finally:
-        jt.core._reset_float32_precision(token)
 
 
 def _route_values(dyadic=False):

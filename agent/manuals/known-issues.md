@@ -1971,3 +1971,37 @@ workaround.
 - Exit condition: intentional lazy modules have explicit ownership and
   initial-surface tests isolate their premise; the minimal import-order
   sequence passes without weakening foreign-module rejection.
+
+
+## KI-TEST-020: native CPU concat aliasing assertion disagrees with materialized copy behavior
+
+- Severity: Medium (an existing native CPU smoke contract remains red).
+- Status: Open; confirmed 2026-12-12 on independent Git
+  `17197d85732019a0f947324830fb3e249afdf8fd` and C source702.
+- Owner: Native storage semantics / test-infrastructure maintainers.
+- Symptom: `tests/core/test_setitem.py::TestSetitem::test_setitem_` materializes
+  concat, writes `3` and `4` through the inputs' `.data`, then expects the
+  existing output to reflect those writes. The first concat assertion sees
+  `1 != 3`; its original assertions remain unchanged and failing.
+- Cause: the test expects post-materialization alias propagation, while both
+  default native concat and Python fallback retain copied output values in
+  the measured CPU configuration. The intended public aliasing contract is
+  unresolved; neither the test nor the implementation is declared correct.
+- Workaround: do not rely on input `.data` writes changing an already
+  materialized concat result; rebuild concat after mutation when needed.
+  This does not turn the original failure into accepted evidence.
+- Evidence: Step 259068.40 reproduces the unchanged node on pure-native
+  Git17197 with an exclusive cache; source702 has the same failure.
+  Step 259068.44 confirms copy behavior on both routes without importing
+  Torch. Unversioned raw artifacts are `baseline17197-concat-probe.json`,
+  `baseline17197-concat.log`, `baseline17197-concat-junit.xml`,
+  `native-concat-route-control-probe.json` and
+  `native-concat-route-control.log`; see the scope in
+  [the training result report](../../docs/results/2026-12-12-cuda-bf16-two-step-training.md).
+  This framework CPU node is outside MS-Swift C's 103 tracked identifiers and
+  35 applicable GPU nodes; it grants no pass or coverage increment.
+- Exit condition: owners decide and document concat's storage/aliasing
+  contract, resolve the original failure under that reviewed contract, and
+  verify CPU mutation/lifetime behavior for native and fallback routes plus
+  affected accelerators if shared semantics change. No assertion relaxation,
+  xfail or skip is introduced by this registration.

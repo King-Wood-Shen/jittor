@@ -17,6 +17,7 @@
 #include "runtime/submission_pipeline.h"
 #include <atomic>
 #include <algorithm>
+#include <queue>
 
 namespace jittor {
 
@@ -287,7 +288,8 @@ vector<VarPtr> grad(
     Var* loss,
     vector<Var*> targets,
     bool retain_graph,
-    bool materialize_grads
+    bool materialize_grads,
+    GradAccumulationOrder accumulation_order
 ) {
     // No auto-flush while the backward graph is half built; see
     // `SubmissionPipeline::grad_construction_depth`.
@@ -358,7 +360,101 @@ vector<VarPtr> grad(
         }
     LOGvv << "Size of grad vars:" << gvars.size();
     
+    // Freeze ordering metadata before any backward callback can append graph
+    // nodes. Vars propagate readiness immediately; only ready Ops compete by
+    // creation ID. This is a local deterministic ordering on this graph, not a
+    // replacement for a multithreaded/cross-device autograd engine.
+    NodeIndex ready_rank;
+    vector<bool> ordered_activation(gvars.size(), false);
+    if (accumulation_order == GradAccumulationOrder::Bf16Ready) {
+        // A parameter read can be a non-leaf cast/transpose/reshape. Preserve
+        // its original merge as well: non-leaf alone does not identify an
+        // activation. This guard also conservatively protects input-leaf views.
+        auto leaf_view_or_cast = [](Var* value) {
+            while (Op* producer = backward_grad_fn(value)) {
+                if (!producer->is_storage_view()
+                        && !(producer->is_op(op_ids::unary()) && producer->ns == ns_cast))
+                    return false;
+                Var* source = nullptr;
+                for (Var* input : producer->inputs()) {
+                    if (input->is_stop_grad()
+                            || is_requires_grad_disabled_edge(input, producer)) continue;
+                    if (source) return false;
+                    source = input;
+                }
+                if (!source) return false;
+                value = source;
+            }
+            return true;
+        };
+        for (size_t i=0; i<gvars.size(); ++i) {
+            Var* v = gvars[i];
+            ordered_activation[i] = v->ns == ns_bfloat16
+                && v->placement.explicit_backend
+                && v->placement.device.backend == BackendId::Cuda
+                && !leaf_view_or_cast(v);
+        }
+    }
+    bool has_ordered_activation = std::any_of(
+        ordered_activation.begin(), ordered_activation.end(), [](bool v) { return v; });
+    if (has_ordered_activation) {
+        ready_rank.reset(sorted.size());
+        NodeIndex dependencies;
+        dependencies.reset(sorted.size());
+        auto later_first = [](Op* a, Op* b) { return a->id < b->id; };
+        std::priority_queue<Op*, vector<Op*>, decltype(later_first)> ready(later_first);
+        vector<Node*> transparent;
+        auto active_edge = [&](Node* input, Node* output) {
+            return grad_nodes.has(input) && grad_nodes.has(output)
+                && !is_requires_grad_disabled_edge(input, output);
+        };
+        for (Node* node : sorted) {
+            int& pending = dependencies[node];
+            for (auto edge : node->_outputs)
+                if (active_edge(node, edge.node)) ++pending;
+            if (!pending) {
+                if (node->is_var()) transparent.push_back(node);
+                else ready.push(node->op());
+            }
+        }
+        int rank = 0, visited = 0;
+        while (!transparent.empty() || !ready.empty()) {
+            Node* node;
+            if (!transparent.empty()) {
+                node = transparent.back();
+                transparent.pop_back();
+            } else {
+                node = ready.top();
+                ready.pop();
+                ready_rank[node] = rank++;
+            }
+            ++visited;
+            for (auto edge : node->_inputs) {
+                Node* input = edge.node;
+                if (active_edge(input, node) && --dependencies[input] == 0) {
+                    if (input->is_var()) transparent.push_back(input);
+                    else ready.push(input->op());
+                }
+            }
+        }
+        ASSERTop(visited, ==, sorted.size());
+    }
+    struct GradContribution { int rank; VarPtr value; };
+    vector<vector<GradContribution>> contributions(
+        has_ordered_activation ? gvars.size() : 0);
     vector<VarPtr> grads(gvars.size());
+    auto accumulate = [&](int index, VarPtr value, Op* source) {
+        if (!value) return;
+        if (ordered_activation[index]) {
+            int rank = ready_rank.get(source);
+            ASSERT(rank >= 0) << "Missing original backward contribution rank";
+            contributions[index].push_back({rank, move(value)});
+        } else if (grads[index]) {
+            grads[index] = make_binary(grads[index], value, ns_add);
+        } else {
+            grads[index] = move(value);
+        }
+    };
     vector<VarPtr> results(targets.size());
     vector<int> target_id(targets.size());
     vector<bool> is_target(gvars.size(), false);
@@ -456,11 +552,7 @@ vector<VarPtr> grad(
                     int id = snapshot.input_grad_ids[i];
                     if (id>=0) {
                         auto din = normalize_recorded_gradient(gvars[id], move(dins[i]));
-                        auto& grad = grads[id];
-                        if (din && grad) {
-                            grad = make_binary(grad, din, ns_add);
-                        } else
-                            grad = move(din);
+                        accumulate(id, move(din), op);
                     }
                 }
             } else {
@@ -477,7 +569,9 @@ vector<VarPtr> grad(
                         // var->num == 0 represents a any match var
                         ASSERT(dvar->num==var->num && dvar->shape.size()==var->shape.size())
                         << "dvar" << dvar << "var" << var;
-                    if (!grad)
+                    if (ordered_activation[i]) {
+                        accumulate(i, move(dvar), op);
+                    } else if (!grad)
                         grad = move(dvar);
                     else if (dvar) {
                         grad = make_binary(grad, dvar, ns_add);
@@ -494,6 +588,26 @@ vector<VarPtr> grad(
                     }
                 }
             }
+        }
+        if (ordered_activation[i]) {
+            auto& pending = contributions[i];
+            // The narrow policy concerns native BF16 contributions only.
+            // A mixed-dtype custom backward keeps its original emission order.
+            bool all_bf16 = std::all_of(pending.begin(), pending.end(),
+                [](const GradContribution& c) { return c.value.ptr->ns == ns_bfloat16; });
+            if (all_bf16)
+                std::stable_sort(pending.begin(), pending.end(),
+                    [](const GradContribution& a, const GradContribution& b) {
+                        return a.rank < b.rank;
+                    });
+            // Keep each addition in BF16. Widening the whole sum to FP32 would
+            // change the required rounding and did not reproduce the oracle.
+            for (auto& contribution : pending) {
+                if (grad) grad = make_binary(grad, contribution.value, ns_add);
+                else grad = move(contribution.value);
+                assign_attrs(grad.ptr, var);
+            }
+            pending.clear();
         }
         // Same story: this var may have collected no gradient at all, in which
         // case grad is null and there is nothing to cast.
@@ -567,6 +681,12 @@ vector<VarPtr> grad(
     for (auto& probe : step_backward_probes)
         probe.variables.insert(completed_backward_vars.begin(), completed_backward_vars.end());
     return results;
+}
+
+vector<VarPtr> grad(Var* loss, vector<Var*> targets, bool retain_graph,
+                    bool materialize_grads) {
+    return grad(loss, move(targets), retain_graph, materialize_grads,
+                GradAccumulationOrder::Native);
 }
 
 // Preserve the long-standing three-argument C++ symbol for cached extensions

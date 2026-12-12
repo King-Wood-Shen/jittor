@@ -54,6 +54,18 @@ def _legacy_reduction(reduction, size_average, reduce):
     return "mean" if size_average else "sum"
 
 
+def _cuda_ce_row_statistics(x):
+    # Large, aligned FP32 rows use a fixed CUDA normalization order. Keeping
+    # the implementation in the backend leaves CPU/other devices unchanged.
+    classes = int(x.shape[1])
+    if (_jittor_dtype_name(x.dtype) != "float32" or int(x.shape[0]) == 0
+            or classes < 32768 or classes % 4
+            or dispatch_context(x).backend != "cuda"):
+        return None
+    from jittor.backends.cuda.kernels.nn.cross_entropy_cuda import row_statistics
+    return row_statistics(x)
+
+
 class _CrossEntropyRows(jt.Function):
     """Per-row ``(logsumexp(x) - x[target]) * weight`` with a closed-form backward.
 
@@ -74,6 +86,15 @@ class _CrossEntropyRows(jt.Function):
     """
 
     def execute(self, x, target, target_weight):
+        # This Function's documented opmath is FP32. Scope creation of both
+        # forward and reverse formulas so ambient AMP cannot lower them.
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            return self._execute_fp32(x, target, target_weight)
+
+    def _execute_fp32(self, x, target, target_weight):
+        # Keep the original taped input, before any opmath cast, so Function
+        # can rebind it to the caller's differentiable Var for higher orders.
+        self.original_input = x
         rows = x.shape[0]
         # Torch inputs can arrive as a materialized host target beside a
         # lazy CUDA output.  The comparison in ``ternary`` requires all
@@ -95,23 +116,56 @@ class _CrossEntropyRows(jt.Function):
         safe = jt.ternary(target_weight != 0, target, jt.zeros_like(target))
         # Spelled exactly as the composite did: under the Torch frontend
         # `x.max(1)` is torch's (values, indices) pair.
-        top = x.max([1], keepdims=True)
-        lse = ((x - top).exp().sum([1], keepdims=True).log() + top).reshape((rows,))
+        statistics = _cuda_ce_row_statistics(x)
+        if statistics is None:
+            top = x.max([1], keepdims=True)
+            lse = ((x - top).exp().sum([1], keepdims=True).log() + top).reshape((rows,))
+        else:
+            shift, log_partition = statistics
+            lse = shift + log_partition
         picked = x.reindex([rows], ["i0", "@e0(i0)"], extras=[safe])
         self.saved = (x, safe, lse, target_weight)
+        if statistics is not None:
+            return (log_partition - (picked - shift)) * target_weight
         return (lse - picked) * target_weight
 
     def grad(self, dloss):
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            return self._grad_fp32(dloss)
+
+    def _grad_fp32(self, dloss):
         # Not cleared: a retain_graph backward may call grad() again.
-        x, safe, lse, target_weight = self.saved
+        _, safe, _, target_weight = self.saved
+        x = self.original_input
+        if self.narrow_dtype is not None:
+            x = x.float32()
+        # Forward intermediates are computed from taped inputs. Rebuild the
+        # normalization from the rebound original input so its derivative,
+        # including the softmax cross terms, remains in the reverse graph.
+        statistics = _cuda_ce_row_statistics(x)
+        if statistics is None:
+            top = x.max([1], keepdims=True)
+            lse = ((x - top).exp().sum([1], keepdims=True).log() + top).reshape((x.shape[0],))
+            probability = (x - lse.broadcast(x, [1])).exp()
+        else:
+            shift, log_partition = statistics
+            probability = ((x - shift.broadcast(x, [1]))
+                           - log_partition.broadcast(x, [1])).exp()
         scale = dloss * target_weight
         # `scale` at each row's target column and 0 elsewhere, built by the
         # reindex itself -- a one-hot from `index(1) == target` would
         # materialise an [N, C] index grid first.
-        at_target = scale.reindex(x.shape, ["i0"], overflow_value=0,
-                                  overflow_conditions=["i1 != @e0(i0)"],
-                                  extras=[safe])
-        dx = (x - lse.broadcast(x, [1])).exp() * scale.broadcast(x, [1]) - at_target
+        if statistics is not None:
+            # The native CUDA log-softmax VJP folds the target multiply and
+            # subtraction into one FP32 FMA. Keep this probability dependency
+            # differentiable so second derivatives retain normalization.
+            from jittor.backends.cuda.kernels.nn.cross_entropy_cuda import combine_gradient
+            dx = combine_gradient(probability, scale, safe)
+        else:
+            at_target = scale.reindex(x.shape, ["i0"], overflow_value=0,
+                                      overflow_conditions=["i1 != @e0(i0)"],
+                                      extras=[safe])
+            dx = probability * scale.broadcast(x, [1]) - at_target
         if self.narrow_dtype is not None:
             dx = dx.cast(self.narrow_dtype)
         return dx, None, None

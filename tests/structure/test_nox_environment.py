@@ -151,6 +151,7 @@ def test_the_shared_cache_can_be_turned_off(monkeypatch, tmp_path):
 
 
 def test_a_populated_mirror_is_offered_to_the_session(monkeypatch, tmp_path):
+    monkeypatch.delenv("JITTOR_OFFLINE_PATH", raising=False)
     module = _load_noxfile(monkeypatch, tmp_path)
     session = _FakeSession(tmp_path, "/usr/bin/python3-config")
 

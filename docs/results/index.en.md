@@ -12,9 +12,12 @@ maintained in several files at once; condensed reports keep only the conclusion,
 numbers, reproduction commands and open items, with the step-by-step record left in Git
 history.
 
+The latest [CUDA BF16 two-step training validation](2026-12-12-cuda-bf16-two-step-training.en.md) completes bounded C GPU acceptance and necessary CPU release qualification. It retains complete-smoke failures, the host C++ architecture limit and source-binding boundaries; it does not claim a passing whole-framework suite.
+
 ```{toctree}
 :maxdepth: 1
 
+2026-12-12-cuda-bf16-two-step-training.en
 2026-11-17-swift-loss-scale-qwen2-bounded-cuda.en
 2026-11-17-fused-adamw-fa124-mixed-dtype-cuda.en
 2026-11-06-custom-torch-optimizer-compat.en

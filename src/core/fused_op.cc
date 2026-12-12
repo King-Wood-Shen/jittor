@@ -377,6 +377,15 @@ void FusedOp::prepare_fused_key(JK& jk) {
     } else {
         jk << "«JIT_cuda:1";
         add_cuda_math_jit_define(jk);
+        // A changed scalar materialization policy must not load an old cached
+        // CUDA fused entry that still writes a device pointer on the host.
+        BackendId backend = uniform ? execution_backend_for(requested) : execution_backend();
+        if (backend == BackendId::Cuda && ops.size() > 1)
+            for (Op* member : ops)
+                if (member->is_op(op_ids::array()) && member->outputs().front()->num == 1) {
+                    jk << "«JIT_scalar_materialize:2";
+                    break;
+                }
     }
     jk << "«graph:";
     for (auto& t : edges) {

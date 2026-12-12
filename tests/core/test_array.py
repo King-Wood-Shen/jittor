@@ -171,13 +171,20 @@ class TestArray(unittest.TestCase):
         
     @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "Cuda not found")
     def test_array_migrate(self):
-        with jt.flag_scope(use_cuda=1):
+        jt.sync_all()
+        original_policy = jt.introspection.policy.runtime.backend_fallback
+        before = jt.core.backend_fallback_count()
+        # This case deliberately supplies only a CPU kernel under CUDA.
+        # Declare that one migration locally, including under a strict gate.
+        with jt.flag_scope(use_cuda=1, backend_fallback="allow"):
             a = jt.array(np.float32([1,2,3]))
             b = jt.code(a.shape, a.dtype, [a], cpu_src="""
                 for (int i=0; i<in0_shape0; i++)
                     @out(i) = @in0(i)*@in0(i)*2;
             """)
             assert (b.data==[2,8,18]).all()
+            assert jt.core.backend_fallback_count() == before + 1
+        assert jt.introspection.policy.runtime.backend_fallback == original_policy
         
     def test_not_c_style(self):
         a = np.array([1,2,3])

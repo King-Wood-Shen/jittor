@@ -292,6 +292,34 @@ PyObject* linear_without_bias(PyObject* module, PyObject* dict, PyObject* x) {
     PyObjHolder kernel(kernel_select(matmul_name, call_args.obj, nullptr));
     if (kernel.obj != matmul_kernel) return nullptr;
     PyTensorFrontendScope scope(x, nullptr, 0, false);
+    // The canonical explicit-full-reduction BF16 Linear owns a differentiable
+    // strict Lt input adjoint. A published module must take that same route
+    // after warmup; the classic relay here would silently bypass it. AMP64
+    // storage conversion also applies to frozen/no-grad forwards, including
+    // the first execution of a reentrant checkpoint.
+    bool cuda_operands = runtime_flag_use_cuda()
+        && accelerator_backend_id() == BackendId::Cuda;
+    for (Var* operand : {a, w})
+        cuda_operands = cuda_operands && (!operand->placement.explicit_backend
+            || operand->placement.device.backend == BackendId::Cuda);
+    bool strict_bf16_amp = amp_reg == amp_prefer_bfloat16
+        && (a->dtype() == ns_bfloat16 || a->dtype() == ns_float32)
+        && (w->dtype() == ns_bfloat16 || w->dtype() == ns_float32);
+    bool existing_native_bf16_dx = amp_reg == 0 && !no_grad
+        && a->dtype() == ns_bfloat16
+        && GET_RAW_PTR(VarHolder, x)->get_requires_grad();
+    bool strict_bf16_dw = !no_grad
+        && GET_RAW_PTR(VarHolder, weight)->get_requires_grad()
+        && (strict_bf16_amp || (amp_reg == 0
+            && a->dtype() == ns_bfloat16 && w->dtype() == ns_bfloat16));
+    bool full_reduction_forward_scale = a->num * w->shape[0] >= (int64(1) << 18);
+    if (cuda_operands
+            && (((strict_bf16_amp || existing_native_bf16_dx) && full_reduction_forward_scale)
+                || strict_bf16_dw)
+            && bf16_reduction_policy() == BF16_FULL_REDUCTION
+            && a->is_contiguous() && w->is_contiguous()
+            && w->shape[1] > 0 && a->num > 0 && w->shape[0] > 0)
+        return nullptr;
     return to_py_object<VarHolder*>(new VarHolder(make_cublas_matmul(a, w, false, true, false)));
 }
 
@@ -544,6 +572,13 @@ PyObject* activation_module(PyTypeObject* type, PyObject* dict, PyObject* x) {
     if (current != function) { PyErr_Clear(); return nullptr; }
     if (PyDict_GET_SIZE(residual_offers)) return nullptr;
     Var* v = GET_RAW_PTR(VarHolder, x)->var;
+    // CUDA BF16 SiLU uses the canonical FP32 opmath and single public
+    // narrowing boundary. Decline before consuming a fusion offer: execute
+    // must let the canonical function decide both fusion and arithmetic.
+    bool cuda_input = v->placement.explicit_backend
+        ? v->placement.device.backend == BackendId::Cuda
+        : runtime_flag_use_cuda() && accelerator_backend_id() == BackendId::Cuda;
+    if (silu && v->dtype() == ns_bfloat16 && cuda_input) return nullptr;
     if (!fuse_activation_key) fuse_activation_key = PyUnicode_InternFromString("_fuse_activation");
     PyObject** xdict = _PyObject_GetDictPtr(x);
     PyObject* entry = xdict && *xdict ? PyDict_GetItem(*xdict, fuse_activation_key) : nullptr;

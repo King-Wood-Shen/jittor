@@ -104,6 +104,15 @@ vector<VarPtr> grad(
     bool materialize_grads
 );
 
+// An explicit property of one backward invocation. Native callers retain their
+// historical contribution order; the Torch frontend can select ready-order
+// BF16 activation accumulation without process-global autograd state.
+enum class GradAccumulationOrder { Native, Bf16Ready };
+vector<VarPtr> grad(
+    Var* loss, vector<Var*> targets, bool retain_graph,
+    bool materialize_grads, GradAccumulationOrder accumulation_order
+);
+
 // @pyjt(tape_together)
 void tape_together(
     const vector<VarHolder*>& taped_inputs,

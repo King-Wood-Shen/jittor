@@ -292,17 +292,35 @@ def _supports(x, weight, bias, *args, allow_grad=False, **kwargs):
     rows = 1
     for d in x.shape[:-1]:
         rows *= int(d)
+    # The strict single-row BF16 inference product uses the existing FP32
+    # output accumulator, adding bias before its sole BF16 rounding. The Lt
+    # epilogue's single-row algorithm can round differently even with full
+    # reduction. Keep training, AMP and other precision modes on their routes.
+    if (rows == 1 and jt.flags.no_grad and not jt.flags.amp_reg
+            and jt.core.bf16_reduction_state() == 1
+            and all(_jittor_dtype_name(v.dtype) == "bfloat16"
+                    for v in (x, weight, bias))):
+        return False
     # A tiny problem is all overhead: the autotune costs more than it can ever
     # return, and cuBLAS's heuristic is fine at that size.
     return rows * int(weight.shape[0]) * int(weight.shape[1]) >= (1 << 18)
 
 
 @functools.lru_cache(maxsize=256)
-def _source(rows, cin, cout, dtype):
+def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
     ct, kt = _LT_TYPES[dtype]
+    if weight_adjoint_layout and (dtype != "bfloat16" or has_bias):
+        raise ValueError("natural weight-adjoint layout requires a two-input BF16 product")
+    # The weight adjoint consumes ORIGINAL dense X/G, rather than copied
+    # transposes: column-major dW.T=X.T@G uses A(N), B(T). This preserves
+    # the native physical reduction layout without changing its formula.
+    transpose_a = "CUBLAS_OP_N" if weight_adjoint_layout else "CUBLAS_OP_T"
+    transpose_b = "CUBLAS_OP_T" if weight_adjoint_layout else "CUBLAS_OP_N"
+    layout_a = "cout, cin, cout" if weight_adjoint_layout else "cin, cout, cin"
+    layout_b = "rows, cin, rows" if weight_adjoint_layout else "cin, rows, cin"
     # A complete FP32 reduction may still pick split-K. On BF16 bias
     # epilogues its intermediate rounding can differ substantially from the
     # unsplit dot product. Choose the unsplit subset in the explicit full
@@ -310,6 +328,25 @@ def _source(rows, cin, cout, dtype):
     forward_reduction = ("(reduction_policy == jittor::BF16_FULL_REDUCTION ? "
                          "jittor::BF16_NO_SPLIT_K : reduction_policy)"
                          if dtype == "bfloat16" else "reduction_policy")
+    epilogue = "CUBLASLT_EPILOGUE_BIAS" if has_bias else "CUBLASLT_EPILOGUE_DEFAULT"
+    bias_pointer = """    void* biasp = (void*)in2_p;
+    cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &biasp, sizeof(biasp));""" if has_bias else ""
+    fallback = f"""        // Nothing cuBLASLt offered was usable. The portable GEMM plus a bias
+        // add is still correct, so do that rather than answer with garbage.
+        // The handle is hoisted: creating and destroying one per call here
+        // turned a 17 s decode into a 48 s one, so a route that has fallen
+        // back must at least not pay for that on every layer.
+        cublasHandle_t h = jt_blas_handle();
+        jittor::CublasBf16ReductionGuard reduction_guard(h, {"true" if dtype == "bfloat16" else "false"});
+        checkCudaErrors(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, cout, rows, cin, &alpha,
+                     in1_p, {ct}, cin, in0_p, {ct}, cin, &beta,
+                     out0_p, {ct}, cout,
+                     compute, CUBLAS_GEMM_DEFAULT));
+        reduction_guard.restore();
+        int total = rows * cout;
+        jt_lt_add_bias<{kt}><<<(total + 255) / 256, 256>>>(out0_p, in2_p, total, cout);""" if has_bias else (
+        '        throw std::runtime_error("no usable strict cuBLASLt biasless Linear algorithm");'
+    )
     return f"""
     const int rows = {rows}, cin = {cin}, cout = {cout};
     const float alpha = 1.0f, beta = 0.0f;
@@ -343,23 +380,22 @@ def _source(rows, cin, cout, dtype):
     static cublasLtMatmulDesc_t ops[3] = {{}};
     if (!ops[slot]) {{
         cublasLtMatmulDescCreate(&ops[slot], compute, CUDA_R_32F);
-        cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
+        cublasOperation_t ta = {transpose_a}, tb = {transpose_b};
         cublasLtMatmulDescSetAttribute(ops[slot], CUBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof(ta));
         cublasLtMatmulDescSetAttribute(ops[slot], CUBLASLT_MATMUL_DESC_TRANSB, &tb, sizeof(tb));
-        cublasLtEpilogue_t ep = CUBLASLT_EPILOGUE_BIAS;
+        cublasLtEpilogue_t ep = {epilogue};
         cublasLtMatmulDescSetAttribute(ops[slot], CUBLASLT_MATMUL_DESC_EPILOGUE, &ep, sizeof(ep));
     }}
     cublasLtMatmulDesc_t op = ops[slot];
-    void* biasp = (void*)in2_p;
-    cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &biasp, sizeof(biasp));
+{bias_pointer}
 
     // Column-major, which is what cuBLAS speaks: the row-major product
     // A[rows,cin] * B[cout,cin]^T is computed as B^T * A with the operands
     // swapped, so `la` describes the weight and `lb` the activations.
     static cublasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;
     if (!la) {{
-        cublasLtMatrixLayoutCreate(&la, {ct}, cin, cout, cin);
-        cublasLtMatrixLayoutCreate(&lb, {ct}, cin, rows, cin);
+        cublasLtMatrixLayoutCreate(&la, {ct}, {layout_a});
+        cublasLtMatrixLayoutCreate(&lb, {ct}, {layout_b});
         cublasLtMatrixLayoutCreate(&lc, {ct}, cout, rows, cout);
     }}
 
@@ -457,20 +493,7 @@ def _source(rows, cin, cout, dtype):
                        workspace.ptr, workspace.ptr ? choice.workspace : 0,
                        cudaStreamPerThread));
     }} else {{
-        // Nothing cuBLASLt offered was usable. The portable GEMM plus a bias
-        // add is still correct, so do that rather than answer with garbage.
-        // The handle is hoisted: creating and destroying one per call here
-        // turned a 17 s decode into a 48 s one, so a route that has fallen
-        // back must at least not pay for that on every layer.
-        cublasHandle_t h = jt_blas_handle();
-        jittor::CublasBf16ReductionGuard reduction_guard(h, {"true" if dtype == "bfloat16" else "false"});
-        checkCudaErrors(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, cout, rows, cin, &alpha,
-                     in1_p, {ct}, cin, in0_p, {ct}, cin, &beta,
-                     out0_p, {ct}, cout,
-                     compute, CUBLAS_GEMM_DEFAULT));
-        reduction_guard.restore();
-        int total = rows * cout;
-        jt_lt_add_bias<{kt}><<<(total + 255) / 256, 256>>>(out0_p, in2_p, total, cout);
+{fallback}
     }}
     """
 
@@ -759,10 +782,11 @@ def lt_linear_train_cuda(x, weight, bias=None):
 def _supports_full_reduction_bf16_backward(x, weight, bias):
     # This explicit mode uses the same FP32-reduction Lt forward regardless
     # of autograd eligibility. Other dtypes and the default mode keep their
-    # established routes. The native backward below is classic cuBLAS, so it
-    # does not accept the separate no-split-K policy.
+    # established routes. Weight adjoints use the qualified strict Lt
+    # product; the bias rule and separate policy-2 admission remain intact.
     return (isinstance(x, jt.Var) and isinstance(weight, jt.Var)
-            and isinstance(bias, jt.Var) and not jt.flags.amp_reg
+            and isinstance(bias, jt.Var)
+            and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
             and all(_jittor_dtype_name(v.dtype) == "bfloat16"
                     for v in (x, weight, bias))
             and jt.core.bf16_reduction_state() == 1
@@ -772,12 +796,12 @@ def _supports_full_reduction_bf16_backward(x, weight, bias):
 
 
 class _FullReductionBf16Linear(jt.Function):
-    """Lt bias epilogue with the existing native accumulator's adjoint."""
+    """Lt bias epilogue and full-reduction adjoints; native bias rule."""
 
     def execute(self, x, weight, bias):
         self.precision_snapshot = jt.core._get_float32_precision()
         self.saved = (x, weight, bias)
-        self.wants = tuple(not v.is_stop_grad() for v in self.saved)
+        self.wants = tuple(bool(value.requires_grad) for value in self.saved)
         self.cublas_ops = get_library_ops("cublas")
         return _lt_linear_forward(x, weight, bias)
 
@@ -803,9 +827,17 @@ class _FullReductionBf16Linear(jt.Function):
                 wide = grad.float32()
                 gemm_grad = wide.bfloat16().contiguous()
                 ops = self.cublas_ops
-                dx = (ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
-                      .reshape(x.shape)) if self.wants[0] else None
-                dw = ops.cublas_matmul(gemm_grad, x.contiguous(), True, False, False) \
+                if self.wants[0]:
+                    # The same strict product as the biasless Linear owns dX.
+                    # Bias participates only in forward and its original sum;
+                    # no zero-bias GEMM or alternate bias rule is added.
+                    dx = lt_linear_biasless_cuda(gemm_grad, weight.transpose(0, 1).contiguous())
+                    if dx is None:
+                        dx = ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
+                    dx = dx.reshape(x.shape)
+                else:
+                    dx = None
+                dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x) \
                     if self.wants[1] else None
                 db = wide.sum(tuple(range(wide.ndim - 1))).cast(bias.dtype) \
                     if self.wants[2] else None
@@ -816,6 +848,197 @@ class _FullReductionBf16Linear(jt.Function):
             finally:
                 core._reset_tensor_frontend_type(frontend_token)
         return dx, dw, db
+
+
+def _supports_full_reduction_bf16_biasless(x, weight, *, require_forward_scale=True):
+    """Dense BF16 computation under native/BF16 AMP and full reduction.
+
+    AMP64 can read FP32 parameter/input storage through differentiable BF16
+    casts. Qualify the ORIGINAL operands before any cast can hide a layout or
+    dtype exclusion; the raw Lt kernel still receives BF16 pointers only.
+    """
+    if not jt.flags.use_cuda or not _CUDA_BUILD:
+        return False
+    if not isinstance(x, jt.Var) or not isinstance(weight, jt.Var):
+        return False
+    if int(jt.flags.amp_reg) not in (0, int(jt.amp_flags.prefer_bfloat16)):
+        return False
+    allowed_storage = ("float32", "bfloat16") if int(jt.flags.amp_reg) == int(
+        jt.amp_flags.prefer_bfloat16) else ("bfloat16",)
+    if any(_jittor_dtype_name(v.dtype) not in allowed_storage for v in (x, weight)):
+        return False
+    if compute_dtype_name(x, weight) != "bfloat16" or jt.core.bf16_reduction_state() != 1:
+        return False
+    if not _on_the_device(x, weight):
+        return False
+    if not all(v._storage_is_contiguous() for v in (x, weight)):
+        return False
+    if len(weight.shape) != 2 or len(x.shape) < 2:
+        return False
+    if (int(x.shape[-1]) != int(weight.shape[1])
+            or int(weight.shape[0]) <= 0 or int(weight.shape[1]) <= 0):
+        return False
+    rows = _rows_of(x)
+    if rows <= 0:
+        return False
+    if require_forward_scale and rows * int(weight.shape[0]) * int(weight.shape[1]) < (1 << 18):
+        return False
+    return get_library_ops("cublas", load=True) is not None
+
+
+def _lt_linear_biasless_forward(x, weight):
+    # Both operands already have the original BF16 storage. Do not synthesize
+    # a bias or an epilogue input: DEFAULT is the real two-input GEMM.
+    shape = [int(d) for d in x.shape]
+    rows, cin, cout = _rows_of(x), int(weight.shape[1]), int(weight.shape[0])
+    with jt.flag_scope(amp_reg=0):
+        return jt.code(shape[:-1] + [cout], "bfloat16", [x, weight],
+                       cuda_header=_HEADER + "\n#include <stdexcept>\n",
+                       cuda_src=_source(rows, cin, cout, "bfloat16", has_bias=False))
+
+
+class _FullReductionBf16BiaslessLinear(jt.Function):
+    """Strict two-input Lt forward with differentiable full-reduction adjoints."""
+
+    def execute(self, x, weight):
+        self.precision_snapshot = jt.core._get_float32_precision()
+        self.saved = (x, weight)
+        self.wants = tuple(bool(value.requires_grad) for value in self.saved)
+        self.cublas_ops = get_library_ops("cublas")
+        return _lt_linear_biasless_forward(x, weight)
+
+    def grad(self, grad):
+        if grad is None:
+            return None, None
+        x, weight = self.saved
+        core = jt.core
+        previous_precision = core._get_float32_precision()
+        frontend_token = core._set_tensor_frontend_type(jt.Var)
+        try:
+            core._reset_float32_precision(self.precision_snapshot)
+            with jt.flag_scope(amp_reg=0):
+                gemm_grad = grad.float32().bfloat16().contiguous()
+                ops = self.cublas_ops
+                dx = None
+                if self.wants[0] and getattr(self, "classic_input_adjoint", False):
+                    # The small Linear keeps its established forward and dX.
+                    dx = ops.cublas_matmul(
+                        gemm_grad, weight.contiguous(), False, False, False).reshape(x.shape)
+                elif self.wants[0]:
+                    # Reuse the differentiable two-input strict Lt product for
+                    # dX as well; its Function keeps the higher-order path.
+                    dx = lt_linear_biasless_cuda(
+                        gemm_grad, weight.transpose(0, 1).contiguous())
+                    if dx is None:
+                        dx = ops.cublas_matmul(
+                            gemm_grad, weight.contiguous(), False, False, False)
+                    dx = dx.reshape(x.shape)
+                # The direct strict product flattens all leading rows and
+                # preserves the original rank-2 weight-gradient shape.
+                dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x) \
+                    if self.wants[1] else None
+        finally:
+            try:
+                core._reset_float32_precision(previous_precision)
+            finally:
+                core._reset_tensor_frontend_type(frontend_token)
+        return dx, dw
+
+
+
+class _FullReductionBf16ClassicLinear(_FullReductionBf16BiaslessLinear):
+    """Small Linear: original classic forward/dX, strict weight adjoint only."""
+
+    def execute(self, x, weight):
+        self.precision_snapshot = jt.core._get_float32_precision()
+        self.saved = (x, weight)
+        self.wants = tuple(bool(value.requires_grad) for value in self.saved)
+        self.cublas_ops = get_library_ops("cublas")
+        self.classic_input_adjoint = True
+        with jt.flag_scope(amp_reg=0):
+            return self.cublas_ops.cublas_matmul(x, weight, False, True, False)
+
+
+def _lt_bf16_weight_adjoint_forward(grad, x):
+    rows, cin, cout = int(x.shape[0]), int(x.shape[1]), int(grad.shape[1])
+    return jt.code([cout, cin], "bfloat16", [grad, x],
+                   cuda_header=_HEADER + "\n#include <stdexcept>\n",
+                   cuda_src=_source(cout, rows, cin, "bfloat16", has_bias=False,
+                                    weight_adjoint_layout=True))
+
+
+class _FullReductionBf16WeightAdjoint(jt.Function):
+    """Natural-layout dW with differentiable G and X for mixed derivatives."""
+
+    def execute(self, grad, x):
+        self.precision_snapshot = jt.core._get_float32_precision()
+        self.saved = (grad, x)
+        self.wants = tuple(bool(value.requires_grad) for value in self.saved)
+        return _lt_bf16_weight_adjoint_forward(grad, x)
+
+    def grad(self, grad):
+        if grad is None:
+            return None, None
+        g, x = self.saved
+        core = jt.core
+        previous_precision = core._get_float32_precision()
+        frontend_token = core._set_tensor_frontend_type(jt.Var)
+        try:
+            core._reset_float32_precision(self.precision_snapshot)
+            with jt.flag_scope(amp_reg=0):
+                h = grad.float32().bfloat16().contiguous()
+                # dG=X@H.T; dX=G@H. The existing strict Function keeps
+                # the graph connected to both inputs and the external H.
+                dg = _FullReductionBf16BiaslessLinear.apply(x, h) if self.wants[0] else None
+                dx = _FullReductionBf16BiaslessLinear.apply(
+                    g, h.transpose(0, 1).contiguous()) if self.wants[1] else None
+        finally:
+            try:
+                core._reset_float32_precision(previous_precision)
+            finally:
+                core._reset_tensor_frontend_type(frontend_token)
+        return dg, dx
+
+
+def _full_reduction_bf16_weight_adjoint(grad, x):
+    """dW=G.T@X using original dense G/X and full FP32 Lt reduction."""
+    g = grad.reshape((-1, int(grad.shape[-1]))).contiguous()
+    x = x.reshape((-1, int(x.shape[-1]))).contiguous()
+    qualified = (jt.flags.use_cuda and _CUDA_BUILD and int(jt.flags.amp_reg) == 0
+                 and jt.core.bf16_reduction_state() == 1
+                 and all(_jittor_dtype_name(v.dtype) == "bfloat16" for v in (g, x))
+                 and _on_the_device(g, x)
+                 and all(v._storage_is_contiguous() for v in (g, x))
+                 and int(g.shape[0]) == int(x.shape[0])
+                 and min(int(g.shape[0]), int(g.shape[1]), int(x.shape[1])) > 0)
+    if not qualified:
+        raise RuntimeError("full-reduction BF16 weight adjoint requires qualified CUDA operands")
+    if _output_requires_grad(g, x):
+        return _FullReductionBf16WeightAdjoint.apply(g, x)
+    return _lt_bf16_weight_adjoint_forward(g, x)
+
+
+def lt_linear_biasless_cuda(x, weight):
+    """Explicit full-reduction BF16 Linear without a bias, or None."""
+    if not _supports_full_reduction_bf16_biasless(x, weight, require_forward_scale=False):
+        return None
+    forward_scale = _rows_of(x) * int(weight.shape[0]) * int(weight.shape[1]) >= (1 << 18)
+    small_weight_adjoint = (not forward_scale and _output_requires_grad(x, weight)
+                            and bool(weight.requires_grad))
+    if not forward_scale and not small_weight_adjoint:
+        return None
+    # Follow native AMP's compute dtype without replacing Parameters. The
+    # ordinary cast adjoint restores each leaf's original storage dtype; the
+    # BF16 Function keeps differentiable full-reduction adjoints.
+    if _jittor_dtype_name(x.dtype) != "bfloat16":
+        x = x.bfloat16()
+    if _jittor_dtype_name(weight.dtype) != "bfloat16":
+        weight = weight.bfloat16()
+    if small_weight_adjoint:
+        return _FullReductionBf16ClassicLinear.apply(x, weight)
+    if _output_requires_grad(x, weight):
+        return _FullReductionBf16BiaslessLinear.apply(x, weight)
+    return _lt_linear_biasless_forward(x, weight)
 
 
 def lt_linear_cuda(x, weight, bias):
@@ -851,5 +1074,5 @@ def _lt_linear_forward(x, weight, bias):
                    cuda_header=_HEADER, cuda_src=_source(rows, cin, cout, dtype))
 
 
-__all__ = ["lt_linear_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
+__all__ = ["lt_linear_cuda", "lt_linear_biasless_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
            "compute_dtype_name"]

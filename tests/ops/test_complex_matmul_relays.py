@@ -235,10 +235,21 @@ class TestFindBlas(unittest.TestCase):
         # A shared library that certainly loads and neither exports nor
         # depends on a CBLAS (dependencies are searched too, which is what lets
         # a wrapper such as conda's libcblas.so stand in for its backend).
-        import _ctypes
-        not_blas = _ctypes.__file__
-        with mock.patch.dict(os.environ, {"JT_BUILD_BLAS_LIB_PATH": not_blas}):
-            found, reasons = compile_extern.find_blas()
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="jittor-not-blas-") as directory:
+            source = os.path.join(directory, "not_blas.cc")
+            not_blas = os.path.join(directory, "not_blas.so")
+            with open(source, "w", encoding="utf-8") as handle:
+                handle.write('extern "C" int jittor_test_not_blas() { return 1; }\n')
+            link_flags = ["-shared", "-fPIC", "-nostdlib"]
+            if sys.platform == "darwin":
+                link_flags.append("-lSystem")
+            subprocess.run([jt.compiler.cc_path, *link_flags, source, "-o", not_blas],
+                           check=True)
+            with mock.patch.dict(os.environ, {"JT_BUILD_BLAS_LIB_PATH": not_blas}):
+                found, reasons = compile_extern.find_blas()
         self.assertIsNone(found)
         self.assertEqual(len(reasons), 1)
         self.assertIn("exports no cblas_sgemm/dgemm/cgemm/zgemm", reasons[0])

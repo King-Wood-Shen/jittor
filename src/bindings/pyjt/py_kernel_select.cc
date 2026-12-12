@@ -271,6 +271,12 @@ Verdict evaluate(const NativeRule& rule, PyObject* args, PyObject* kwargs) {
     if (hidden > 4096 || gamma->shape.size() != 1 || gamma->shape[0] != hidden) return declines;
     if (!is_floating(x->dtype()) || !is_floating(gamma->dtype())) return declines;
     if (!std::isfinite(epsilon) || epsilon <= 0) return declines;
+    // Match the BF16 inference provider's real-layout guard, including the
+    // native Module shortcut that uses this rule without calling Python.
+#if defined(HAS_CUDA) && !defined(IS_ROCM) && !defined(IS_COREX)
+    if (x->dtype() == ns_bfloat16 && (!x->is_contiguous() || !gamma->is_contiguous()))
+        return declines;
+#endif
     return accepts;
 }
 

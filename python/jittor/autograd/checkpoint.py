@@ -110,8 +110,8 @@ class _Rematerialize(Function):
                 # AMP applies to the replayed forward, not reverse operators
                 # built for its VJP. Preserve replay autocast and disable Jittor
                 # AMP flags only for grad_optional's graph construction.
-                with jt.flag_scope(amp_reg=0, auto_mixed_precision_level=0):
-                    computed = jt.core.grad_optional(loss, [leaves[i] for i in indices], False)
+                with jt.flag_scope(amp_reg=jt.amp_flags.disabled, auto_mixed_precision_level=0):
+                    computed = self.grad_optional(loss, [leaves[i] for i in indices], False)
                 result = [None] * len(leaves)
                 for index, gradient in zip(indices, computed):
                     if gradient is not None:
@@ -137,6 +137,13 @@ def checkpoint(function, *args, use_reentrant=True, preserve_rng_state=True,
     graph once, releases owned intermediate storage, and backward reexecutes
     its original producers. This path supports only the default context.
     """
+    return _checkpoint_impl(function, args, kwargs, use_reentrant=use_reentrant,
+                            preserve_rng_state=preserve_rng_state, context_fn=context_fn)
+
+
+def _checkpoint_impl(function, args, kwargs, *, use_reentrant=True,
+                     preserve_rng_state=True, context_fn=None, grad_optional=None):
+    """Internal replay entry with an explicit per-instance backward policy."""
     import jittor as jt
 
     if use_reentrant is False:
@@ -153,6 +160,7 @@ def checkpoint(function, *args, use_reentrant=True, preserve_rng_state=True,
     capture.prepare_buffers()
     op = _Rematerialize()
     op.capture = capture
+    op.grad_optional = grad_optional or jt.core.grad_optional
     op.needs_grad = needs_grad
     op.input_versions = [(value.id, value._autograd_version()) for value in capture.values]
     op.context_fn = context_fn or nullcontext

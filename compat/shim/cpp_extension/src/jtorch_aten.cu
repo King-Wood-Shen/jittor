@@ -28,6 +28,7 @@
 #include "bindings/pyjt/py_converter.h"
 
 #include <torch/extension.h>   // interface (forward-declares jittor::VarHolder)
+#include <c10/cuda/CUDAGuard.h>
 
 namespace jtorch {
 
@@ -463,6 +464,20 @@ int64_t vh_ndim(jittor::VarHolder* vh) { return vh->var->shape.size(); }
 int64_t vh_size(jittor::VarHolder* vh, int64_t d) {
     int64_t nd = vh->var->shape.size(); if (d < 0) d += nd; return vh->var->shape[d];
 }
+int64_t vh_stride(jittor::VarHolder* vh, int64_t d) {
+    if (!vh || !vh->var)
+        throw std::runtime_error("stride requires a defined tensor");
+    const int64_t ndim = vh->var->shape.size();
+    if (d < 0) d += ndim;
+    if (d < 0 || d >= ndim)
+        throw std::runtime_error("stride dimension out of range");
+    return vh->var->storage_stride(static_cast<unsigned>(d));
+}
+bool vh_is_contiguous(jittor::VarHolder* vh) {
+    if (!vh || !vh->var)
+        throw std::runtime_error("is_contiguous requires a defined tensor");
+    return vh->var->is_contiguous();
+}
 void vh_shape(jittor::VarHolder* vh, std::vector<int64_t>& out) {
     auto& sh = vh->var->shape; for (int i = 0; i < (int)sh.size(); i++) out.push_back(sh[i]);
 }
@@ -725,7 +740,17 @@ void* tensor_to_pyvar(const Tensor& t) {
         stat_add_if(collect_stats, torch_ext_stats().output_bytes,
                     (long long)t.numel() * t.element_size());
     }
-    return (void*)jittor::to_py_object<jittor::VarHolder*>(clone_holder(t._vh()));
+    PyObject* result = jittor::to_py_object<jittor::VarHolder*>(clone_holder(t._vh()));
+    // Explicit factory leaves must join the same Python accumulator registry
+    // as torch factories. Reuse the public flag owner; default-stopped factory
+    // outputs and non-leaves do not enter this path.
+    if (t._vh()->var->flag(jittor::VarFlags::_explicit_requires_grad)
+            && t._vh()->has_leaf_accumulator()) {
+        PyObject* registered = PyObject_CallMethod(result, "requires_grad_", "O", Py_True);
+        if (!registered) { Py_DECREF(result); throw pybind11::error_already_set(); }
+        Py_DECREF(registered);
+    }
+    return (void*)result;
 }
 
 } // namespace detail
@@ -826,18 +851,32 @@ Tensor& Tensor::resize_(IntArrayRef shape) {
 }
 
 // --------- factories (device-aware: CUDA default, CPU honored) --------------
+static Tensor factory_empty(const jittor::NanoVector& shape, ScalarType st,
+                            bool cpu, bool requires_grad) {
+    if (requires_grad && st != ScalarType::Half && st != ScalarType::BFloat16
+            && st != ScalarType::Float && st != ScalarType::Double)
+        throw std::runtime_error("only floating point tensors can require gradients in the extension shim");
+    Tensor result = detail::adopt(make_var(shape, st, cpu), true);
+    auto* holder = result._vh();
+    // Native empty is differentiable by default; ATen factories instead
+    // default to a fresh stopped leaf, even when their input requires grad.
+    holder->set_requires_grad_impl(requires_grad);
+    if (requires_grad)
+        holder->var->set_flag(jittor::VarFlags::_explicit_requires_grad);
+    return result;
+}
 Tensor empty(IntArrayRef size, TensorOptions opt) {
     ScalarType st = opt.has_dtype_ ? opt.dtype_ : ScalarType::Float;
-    return detail::adopt(make_var(to_nv(size), st, opt_is_cpu(opt)), true);
+    return factory_empty(to_nv(size), st, opt_is_cpu(opt), opt.requires_grad_);
 }
 Tensor empty_like(const Tensor& t) {
-    bool cpu = !detail::vh_is_cuda(t._vh());
-    return detail::adopt(make_var(t._vh()->var->shape, t.scalar_type(), cpu), true);
+    return factory_empty(t._vh()->var->shape, t.scalar_type(),
+                         !detail::vh_is_cuda(t._vh()), false);
 }
 Tensor empty_like(const Tensor& t, TensorOptions opt) {
     ScalarType st = opt.has_dtype_ ? opt.dtype_ : t.scalar_type();
     bool cpu = opt.has_device_ ? (opt.device_ == DeviceType::CPU) : !detail::vh_is_cuda(t._vh());
-    return detail::adopt(make_var(t._vh()->var->shape, st, cpu), true);
+    return factory_empty(t._vh()->var->shape, st, cpu, opt.requires_grad_);
 }
 Tensor zeros(IntArrayRef size, TensorOptions opt) {
     Tensor t = empty(size, opt);
@@ -982,6 +1021,110 @@ static bool torch_ext_native_aten_enabled() {
 
 static Tensor _tensor_from_varptr(jittor::VarPtr&& vp) {
     return detail::adopt(new jittor::VarHolder(std::move(vp)), true);
+}
+
+// Short GQA group sums must not depend on atomic arrival order. Match the
+// four FP32 accumulators and left-to-right combine used by native short,
+// non-last-axis CUDA sums, then round once to BF16. One thread owns an output.
+__global__ static void grouped_bf16_sum_ordered(const __nv_bfloat16* input,
+        __nv_bfloat16* output, int64_t count, int64_t groups, int64_t inner) {
+    for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+            i < count; i += int64_t(gridDim.x) * blockDim.x) {
+        const int64_t base = (i / inner) * groups * inner + i % inner;
+        float partial[4] = {0.f, 0.f, 0.f, 0.f};
+        for (int64_t g = 0; g < groups; ++g)
+            partial[g & 3] = __fadd_rn(partial[g & 3],
+                __bfloat162float(input[base + g * inner]));
+        float value = __fadd_rn(partial[0], partial[1]);
+        value = __fadd_rn(value, partial[2]);
+        value = __fadd_rn(value, partial[3]);
+        output[i] = __float2bfloat16_rn(value);
+    }
+}
+
+Tensor& sum_out(Tensor& out, const Tensor& self, IntArrayRef dims) {
+    if (!self.defined() || !out.defined())
+        throw std::runtime_error("jtorch::sum_out requires defined input and out tensors");
+    if (!self.is_cuda() || !out.is_cuda())
+        throw std::runtime_error("jtorch::sum_out supports CUDA tensors only");
+    if (self.device().index() != out.device().index())
+        throw std::runtime_error("jtorch::sum_out requires input and out on the same CUDA device");
+    const auto dtype = self.scalar_type();
+    if ((dtype != ScalarType::BFloat16 && dtype != ScalarType::Float)
+            || out.scalar_type() != dtype)
+        throw std::runtime_error("jtorch::sum_out requires matching BF16 or FP32 input/out dtype");
+    if (!self._vh()->var->is_contiguous() || !out._vh()->var->is_contiguous())
+        throw std::runtime_error("jtorch::sum_out supports contiguous input and out tensors only");
+    const int64_t rank = self.dim();
+    if (rank < 1 || rank > 32)
+        throw std::runtime_error("jtorch::sum_out supports input ranks 1 through 32");
+    std::vector<int64_t> axes;
+    std::vector<bool> reduced(rank, false);
+    if (dims.size() == 0) {
+        for (int64_t axis = 0; axis < rank; ++axis) {
+            axes.push_back(axis);
+            reduced[axis] = true;
+        }
+    } else {
+        for (int64_t axis : dims) {
+            if (axis < 0) axis += rank;
+            if (axis < 0 || axis >= rank)
+                throw std::runtime_error("jtorch::sum_out axis out of range");
+            if (reduced[axis])
+                throw std::runtime_error("jtorch::sum_out received a duplicate reduction axis");
+            axes.push_back(axis);
+            reduced[axis] = true;
+        }
+    }
+    std::vector<int64_t> expected;
+    for (int64_t axis = 0; axis < rank; ++axis)
+        if (!reduced[axis]) expected.push_back(self.size(axis));
+    if (out.sizes().v != expected)
+        throw std::runtime_error("jtorch::sum_out out shape does not match the reduced shape");
+
+    // Dense FlashAttention GQA uses [batch, sequence, kv_heads, groups, dim].
+    // Keep other ranks, axes, dtypes and long reductions on their existing path.
+    if (dtype == ScalarType::BFloat16 && rank == 5 && axes.size() == 1
+            && axes[0] == 3 && self.size(3) > 0 && self.size(3) <= 16
+            && self.size(4) > 1 && out.numel() > 0) {
+        c10::cuda::CUDAGuard guard(self.device());
+        Tensor result = empty(IntArrayRef(expected),
+            TensorOptions(dtype).device(DeviceType::CUDA));
+        const int64_t count = out.numel();
+        const int blocks = (int)std::min<int64_t>((count + 255) / 256, 65535);
+        grouped_bf16_sum_ordered<<<blocks, 256, 0,
+            c10::cuda::getCurrentCUDAStream().stream()>>>(
+                self.data_ptr<__nv_bfloat16>(), result.data_ptr<__nv_bfloat16>(),
+                count, self.size(3), self.size(4));
+        if (cudaGetLastError() != cudaSuccess)
+            throw std::runtime_error("jtorch::sum_out grouped BF16 kernel launch failed");
+        // Preserve pending readers, storage aliases and the native write owner.
+        out._vh()->copy_into(result._vh());
+        return out;
+    }
+
+    static auto unary = jittor::get_op_info("unary")
+        .get_constructor<jittor::VarPtr, jittor::Var*, jittor::NanoString>();
+    static auto reduce = jittor::get_op_info("reduce")
+        .get_constructor<jittor::VarPtr, jittor::Var*, jittor::NanoString,
+                         jittor::NanoVector, bool>();
+    jittor::Var* input = self._vh()->var;
+    jittor::VarPtr wide;
+    // Do not depend on ambient amp_reg: BF16 sums accumulate in FP32 even
+    // when a caller has enabled native low-precision reductions.
+    if (dtype == ScalarType::BFloat16) {
+        wide = unary(input, jittor::ns_float32);
+        input = wide;
+    }
+    auto value = reduce(input, jittor::ns_add, to_nv(IntArrayRef(axes)), false);
+    if (dtype == ScalarType::BFloat16)
+        value = unary(value, jittor::ns_bfloat16);
+    Tensor result = _tensor_from_varptr(std::move(value));
+    // The native write owner settles lazy empty storage, preserves pending
+    // readers and aliases, and issues an ordered device-to-device copy.
+    // Rebinding Tensor/VarHolder or raw-writing a lazy empty loses that contract.
+    out._vh()->copy_into(result._vh());
+    return out;
 }
 
 static Tensor _argsort_jittor_op(const Tensor& self, int64_t dim, bool descending) {

@@ -125,6 +125,28 @@ def _interpolate(input=None, size=None, scale_factor=None,
 def _cross_entropy(input, target, weight=None, size_average=None,
                    ignore_index=-100, reduce=None, reduction="mean",
                    label_smoothing=0.0):
+    from ...amp import autocast, autocast_is_enabled, _var_device_type
+    from jittor.nn.functional.loss import _legacy_reduction
+    reduction = _legacy_reduction(reduction, size_average, reduce)
+    args = (input, target, weight, None, ignore_index, None, reduction, label_smoothing)
+    if not (isinstance(input, jt.Var) and _var_device_type(input) == "cuda"
+            and autocast_is_enabled("cuda")):
+        return _cross_entropy_impl(*args)
+    # ATen's fp32 policy casts eligible tensors before dispatching the entire
+    # operator with autocast excluded. Protect every CE branch, not just logits.
+    with autocast("cuda", enabled=False), jt.flag_scope(amp_reg=0):
+        def eligible(value):
+            if (isinstance(value, jt.Var) and _var_device_type(value) == "cuda"
+                    and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32")):
+                return value.float32()
+            return value
+        return _cross_entropy_impl(eligible(input), eligible(target), eligible(weight),
+                                   None, ignore_index, None, reduction, label_smoothing)
+
+
+def _cross_entropy_impl(input, target, weight=None, size_average=None,
+                   ignore_index=-100, reduce=None, reduction="mean",
+                   label_smoothing=0.0):
     # torch: a floating-point target with the SAME shape as input is a
     # class-probability ("soft label") target (mixup / distillation / soft
     # label-smoothing). jittor's cross_entropy_loss only understands integer
@@ -341,7 +363,7 @@ def _install_functional(ctx):
     _loss_functions = {}
     for template in LOSS_CLASSES:
         _loss_functions[template.functional_name] = getattr(F, template.functional_name)
-        if not hasattr(nn, template.__name__):
+        if template.functional_name == "cross_entropy" or not hasattr(nn, template.__name__):
             setattr(nn, template.__name__, _adapt_extra(template, ctx.registry))
     # pixel_shuffle / pixel_unshuffle (super-resolution, some VAE decoders): jittor's
     # functional lacks them. (N, C*r^2, H, W) <-> (N, C, H*r, W*r). Verified vs torch.

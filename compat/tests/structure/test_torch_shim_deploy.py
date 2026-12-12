@@ -15,6 +15,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from _helpers.child_process import PYTHON, child_env
+
 
 # Loading the leaf file avoids importing jittor and starting its JIT runtime.
 _MODULE_PATH = (
@@ -81,6 +83,8 @@ class TestTorchShimDeploy(unittest.TestCase):
                             for t in node.targets)]
         self.assertEqual(len(versions), 1)
         # -I -S excludes installed oracle packages and user site directories.
+        # -I ignores the helper's PYTHONPATH; sys.argv[1] explicitly selects
+        # only the deployed stubs for this discovery-only probe.
         source = """
 import importlib.util, importlib.metadata as metadata, json, sys
 sys.path.insert(0, sys.argv[1])
@@ -92,8 +96,8 @@ print(json.dumps(dict(origin=spec.origin, version=metadata.version("torchvision"
     loaded=[x for x in ("torch", "torchvision", "jittor") if x in sys.modules])))
 """
         result = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", source, str(target)],
-            check=True, capture_output=True, text=True,
+            [PYTHON, "-I", "-S", "-c", source, str(target)],
+            check=True, capture_output=True, text=True, env=child_env(),
         )
         result = json.loads(result.stdout)
         self.assertEqual(result["origin"], str(target / "torchvision/__init__.py"))

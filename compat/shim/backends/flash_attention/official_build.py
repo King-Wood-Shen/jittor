@@ -192,11 +192,14 @@ def _official_compiled_specs(root: pathlib.Path) -> set:
 
 
 def _official_flags() -> Tuple[List[str], List[str]]:
+    # Match the native Torch Flash softmax rounding branch. Fusing score *
+    # scale - max changes BF16 outputs and VJPs around cancellation.
     common = [
         "-O3",
         "-std=c++17",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
+        "-DUNFUSE_FMA",
     ]
     cuda = [
         "-O3",
@@ -208,8 +211,10 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "--expt-relaxed-constexpr",
         "--expt-extended-lambda",
         "--use_fast_math",
+        "--prec-div=true",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
+        "-DUNFUSE_FMA",
     ]
     return common, cuda
 

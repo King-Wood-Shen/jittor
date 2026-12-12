@@ -110,6 +110,14 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
     low_varlen_bwd = low_level.varlen_bwd
     packed_split_enabled = _facade._packed_split_enabled()
 
+    def _call_packed(function, *args):
+        # The direct kernels take py::handle, so no Tensor argument caster
+        # installs the caller's frontend. Keep this scope alive through the
+        # extension's return conversion, as the public facade already does.
+        from jittor.compat.torch.frontend import tensor_frontend
+        with tensor_frontend(type(args[0]), like=args[0], default_placement=False):
+            return function(*args)
+
     def _check_args(dropout_p, softcap, alibi_slopes, return_attn_probs):
         dropout = float(dropout_p or 0.0)
         if dropout < 0.0 or dropout >= 1.0:
@@ -163,6 +171,10 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             finally:
                 _facade._restore_readonly_borrow(saved)
             out, softmax_lse, probability, rng_state = result
+            # The raw ATen factory output is correctly stopped. This Function
+            # owns its backward edge, just as the Torch Function bridge does
+            # for a detached forward result; inference never enters this class.
+            out.start_grad()
             self.saved = (q, k, v, out, softmax_lse, rng_state)
             if return_attn_probs:
                 return out, softmax_lse, probability
@@ -208,6 +220,10 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             finally:
                 _facade._restore_readonly_borrow(saved)
             out, softmax_lse, probability, rng_state = result
+            # The raw ATen factory output is correctly stopped. This Function
+            # owns its backward edge, just as the Torch Function bridge does
+            # for a detached forward result; inference never enters this class.
+            out.start_grad()
             self.saved = (q, k, v, out, softmax_lse, rng_state)
             if return_probs:
                 return out, softmax_lse, probability
@@ -257,7 +273,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
         _check_dropout_backward(q, dropout, needs_grad)
         if (packed_low_level is not None and not needs_grad and dropout == 0.0
                 and not return_attn_probs):
-            return packed_low_level.fwd(q, k, v, float(softmax_scale), bool(causal), wl, wr)
+            return _call_packed(packed_low_level.fwd, q, k, v, float(softmax_scale), bool(causal), wl, wr)
         if needs_grad:
             return _DenseNativeAttention(
                 dropout, softmax_scale, causal, wl, wr, deterministic,
@@ -281,7 +297,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             _check_args(dropout_p, softcap, alibi_slopes, return_attn_probs)
             wl, wr = _facade._window_size_pair(kwargs.get("window_size", window_size))
             scale = qkv.shape[-1] ** -0.5 if softmax_scale is None else float(softmax_scale)
-            return packed_low_level.qkvpacked_fwd(qkv, scale, bool(causal), wl, wr)
+            return _call_packed(packed_low_level.qkvpacked_fwd, qkv, scale, bool(causal), wl, wr)
         if packed_split_enabled:
             split = _facade._split_qkvpacked_cuda(qkv)
             if split is not None:
@@ -304,7 +320,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             _check_args(dropout_p, softcap, alibi_slopes, return_attn_probs)
             wl, wr = _facade._window_size_pair(kwargs.get("window_size", window_size))
             scale = q.shape[-1] ** -0.5 if softmax_scale is None else float(softmax_scale)
-            return packed_low_level.kvpacked_fwd(q, kv, scale, bool(causal), wl, wr)
+            return _call_packed(packed_low_level.kvpacked_fwd, q, kv, scale, bool(causal), wl, wr)
         if packed_split_enabled:
             split = _facade._split_kvpacked_cuda(kv)
             if split is not None:
@@ -352,7 +368,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
                          and block_table is None and alibi_slopes is None)
         if (packed_low_level is not None and simple_varlen and not needs_grad
                 and dropout == 0.0 and not return_attn_probs):
-            return packed_low_level.varlen_fwd(
+            return _call_packed(packed_low_level.varlen_fwd,
                 q, k, v, cu_seqlens_q, cu_seqlens_k,
                 int(max_seqlen_q), int(max_seqlen_k),
                 float(softmax_scale), bool(causal), wl, wr)
@@ -392,7 +408,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             _check_args(dropout_p, softcap, alibi_slopes, return_attn_probs)
             wl, wr = _facade._window_size_pair(kwargs.get("window_size", window_size))
             scale = qkv.shape[-1] ** -0.5 if softmax_scale is None else float(softmax_scale)
-            return packed_low_level.varlen_qkvpacked_fwd(
+            return _call_packed(packed_low_level.varlen_qkvpacked_fwd,
                 qkv, cu_seqlens, int(max_seqlen), scale, bool(causal), wl, wr)
         if packed_split_enabled:
             split = _facade._split_qkvpacked_cuda(qkv)
@@ -421,7 +437,7 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
             _check_args(dropout_p, softcap, alibi_slopes, return_attn_probs)
             wl, wr = _facade._window_size_pair(kwargs.get("window_size", window_size))
             scale = q.shape[-1] ** -0.5 if softmax_scale is None else float(softmax_scale)
-            return packed_low_level.varlen_kvpacked_fwd(
+            return _call_packed(packed_low_level.varlen_kvpacked_fwd,
                 q, kv, cu_seqlens_q, cu_seqlens_k,
                 int(max_seqlen_q), int(max_seqlen_k), scale,
                 bool(causal), wl, wr)

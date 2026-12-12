@@ -42,4 +42,9 @@ vector<Maybe<VarHolder>> _grad_optional(
     bool retain_graph=true
 );
 
+// @pyjt(_grad_optional_bf16_ready)
+vector<Maybe<VarHolder>> _grad_optional_bf16_ready(
+    VarHolder* loss, const vector<VarHolder*>& targets, bool retain_graph=true
+);
+
 } // jittor
