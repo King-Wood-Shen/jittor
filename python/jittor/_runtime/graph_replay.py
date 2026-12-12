@@ -128,6 +128,57 @@ _NONDETERMINISTIC_OPS = ("random", "curand_random")
 _capture_state = threading.local()
 
 
+def _immutable_guard_value(value):
+    """Reject aliases of mutable state; callers must snapshot it in ``read``."""
+    kind = type(value)
+    if value is None or kind in (bool, int, float, complex, str, bytes):
+        return value
+    if kind in (tuple, frozenset):
+        for item in value:
+            _immutable_guard_value(item)
+        return value
+    raise TypeError("graph_replay.guard readers must return immutable scalars, "
+                    "tuples or frozensets; snapshot mutable state in the reader")
+
+
+def _read_guard(read):
+    try:
+        value = _immutable_guard_value(read())
+    except Exception as exc:
+        # Opt-in timing normally tolerates measurement failures. A component's
+        # guard is a correctness dependency, so its exception must not become
+        # an unnoticed eager fallback, including through nested measurements.
+        for failures in getattr(_capture_state, "guard_failures", ()):
+            failures.append(exc)
+        raise
+    for guards in getattr(_capture_state, "guard_stack", ()):
+        guards.append((read, value))
+    return value
+
+
+def guard(read):
+    """Re-capture when an immutable host-policy snapshot changes.
+
+    ``read`` is called now and before replay. It must be a side-effect-free
+    reader of immutable scalar/tuple/frozenset values, not tensors or mutable
+    containers. Outside capture this is a no-op. Every enclosing capture
+    records the dependency; reader exceptions propagate to the caller.
+    """
+    if getattr(_capture_state, "guard_stack", ()):
+        _read_guard(read)
+
+
+@contextmanager
+def _capture_guards():
+    previous = getattr(_capture_state, "guard_stack", ())
+    guards = []
+    _capture_state.guard_stack = previous + (guards,)
+    try:
+        yield guards
+    finally:
+        _capture_state.guard_stack = previous
+
+
 def graph_replay_barrier(reason):
     """Refuse replay capture containing an opaque operation or foreign write."""
     for reasons in getattr(_capture_state, "stack", ()):
@@ -172,7 +223,7 @@ class _no_auto:
 
 class _Capture:
     __slots__ = ("inputs", "host_inputs", "outputs", "template", "params", "training",
-                 "signature")
+                 "signature", "guards")
 
 
 class _Unreplayable(Exception):
@@ -572,7 +623,7 @@ class GraphReplay:
         readbacks = _core._host_readback_count()
         _TRACING[0] += 1
         try:
-            with _capture_barriers() as barriers, _no_auto(), jt.no_grad():
+            with _capture_barriers() as barriers, _capture_guards() as guards, _no_auto(), jt.no_grad():
                 output = self._module(*private_args, **private_kwargs)
                 if barriers:
                     self._refused = "the traced call contains an opaque operation: " + barriers[0]
@@ -628,6 +679,7 @@ class GraphReplay:
         cap.params = [(p, p.var_ptr) for p in params]
         cap.training = _training(self._module)
         cap.signature = _signature(args, kwargs)
+        cap.guards = tuple(guards)
         return cap
 
     # -- guards --------------------------------------------------------
@@ -645,6 +697,11 @@ class GraphReplay:
             return "the inputs changed shape or dtype"
         if _training(self._module) != cap.training:
             return "the module changed training mode"
+        for read, value in cap.guards:
+            # Register the dependency with a surrounding capture even when an
+            # already warm inner replay does not execute its Python module.
+            if _read_guard(read) != value:
+                return "a guarded host policy changed since the graph was captured"
         for holder, ptr in cap.params:
             if holder.var_ptr != ptr:
                 return "a parameter or buffer was replaced since the graph was captured"
@@ -693,6 +750,9 @@ class GraphReplay:
         def eager():
             with _no_auto(), jt.no_grad():
                 _sync_result(self._module(*args, **kwargs))
+        previous_failures = getattr(_capture_state, "guard_failures", ())
+        guard_failures = []
+        _capture_state.guard_failures = previous_failures + (guard_failures,)
         try:
             # No stand-in is needed: the capture reads private buffers, so
             # `_replay_once` copies the input on every call and the graph
@@ -715,13 +775,17 @@ class GraphReplay:
                         return
                 replayed = min(replayed, self._time(replay_once, keep=True))
                 rebuilt = min(rebuilt, self._time(eager, keep=False))
-        except Exception:
+        except Exception as exc:
+            if any(failure is exc for failure in guard_failures):
+                raise
             # Timing is an optimization, not a contract. If anything about the
             # measurement fails, keep the capture and let the guards do their
             # job rather than losing the feature to a measurement problem.
             self._worth_it = True
             self.invalidate()
             return
+        finally:
+            _capture_state.guard_failures = previous_failures
         # Refuse only a real loss, not a tie. A graph where the two are level
         # costs nothing to replay, and a threshold that demanded a win would
         # turn the wrapper off unpredictably on small graphs where the two

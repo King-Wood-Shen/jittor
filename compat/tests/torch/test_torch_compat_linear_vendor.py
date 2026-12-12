@@ -107,3 +107,21 @@ class TestLinearVendorCuda(unittest.TestCase):
                 output = lt_linear_vendor_cuda(x, w, b, reduction_policy=policy)
                 self.assertIsNotNone(output)
                 np.testing.assert_array_equal(self.array(output), expected)
+
+    def test_module_replay_recaptures_when_reduction_policy_changes(self):
+        from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import lt_linear_vendor_cuda
+        layer = torch.nn.Linear(128, 64, device='cuda', dtype=torch.bfloat16)
+        layer.weight = torch.nn.Parameter(torch.tensor(self.w, device='cuda', dtype=torch.bfloat16))
+        layer.bias = torch.nn.Parameter(torch.tensor(self.b, device='cuda', dtype=torch.bfloat16))
+        x = torch.tensor(self.x, device='cuda', dtype=torch.bfloat16)
+        with torch.no_grad():
+            replay = jt.graph_replay(layer, x, measure=False)
+            for policy in (True, False, True):
+                torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = policy
+                expected = self.array(lt_linear_vendor_cuda(x, layer.weight, layer.bias, reduction_policy=policy))
+                before = replay.stats['captured']
+                actual = replay(x)
+                np.testing.assert_array_equal(self.array(actual), expected)
+                if policy is False or before > 1:
+                    self.assertGreater(replay.stats['captured'], before)
+            self.assertGreaterEqual(replay.stats['captured'], 3)

@@ -60,6 +60,7 @@ from .extra_api import (
 )
 from ...context import get_install_context
 from types import MappingProxyType
+from functools import partial
 
 def _mk_nn_submod(_modules, modules_pkg, _name, **_attrs):
     import types as _types_nn_private
@@ -499,6 +500,7 @@ def _install_nn_extras(nn, registry=None):
     get_install_context(_torch_target).state["nn_extra_native"] = MappingProxyType({
         "dropout_initializers": MappingProxyType(_dropout_initializers),
         "_jt_linear": locals().get("_jt_linear"),
+        "linear_reduction_read": partial(_extra_api._linear_policy_snapshot, _torch_target),
         "native_linear_init": locals().get("native_linear_init"),
         "native_embedding_init": locals().get("native_embedding_init"),
     })
