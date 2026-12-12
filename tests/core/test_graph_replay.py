@@ -192,6 +192,28 @@ class TestGraphReplay(unittest.TestCase):
         self.assertIsNot(run._capture, previous)
         self.assertIsNone(run.refused)
 
+    def test_warm_nested_replay_retains_input_dependencies(self):
+        class Inner(nn.Module):
+            def execute(self, value):
+                return value * 2
+
+        inner = jt.graph_replay(Inner())
+        values = (np.arange(16).reshape(2, 8).astype("float32") - 8) / 8
+        x = jt.array(values)
+        for _ in range(4):
+            np.testing.assert_array_equal(inner(x).numpy(), values * 2)
+
+        class Outer(nn.Module):
+            def execute(self, value):
+                return inner(value) + 1
+
+        outer = jt.graph_replay(Outer())
+        for offset in (0, 1, -1, 2):
+            current = values + offset
+            np.testing.assert_array_equal(outer(jt.array(current)).numpy(), current * 2 + 1)
+        self.assertIsNotNone(outer._capture)
+        self.assertIsNone(outer.refused)
+
     def test_nested_replay_propagates_a_warm_inner_host_guard(self):
         from jittor._runtime.graph_replay import guard
         policy = {"scale": 2.0}

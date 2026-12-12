@@ -956,8 +956,10 @@ class GraphReplay:
             return self._module(*args, **kwargs)
 
     def __call__(self, *args, **kwargs):
-        # The outer device capture owns ordinary lazy operators for this call.
-        if _core.graph_capture_active():
+        # Both a host DAG trace and a device recording must own the inner
+        # ordinary operators. Replaying a warm inner here returns finished
+        # copies, severing the outer graph's dependency on its input.
+        if _TRACING[0] or _core.graph_capture_active():
             return self._eager(args, kwargs)
         if self._refused is not None:
             return self._eager(args, kwargs)
