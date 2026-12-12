@@ -477,5 +477,65 @@ class TestModules(Base):
         both_devices(body)
 
 
+class TestCrossEntropyAutocastBridge(unittest.TestCase):
+    def test_module_uses_functional_and_registered_weight(self):
+        self.assertIs(nn.CrossEntropyLoss, nn.modules.CrossEntropyLoss)
+        self.assertIs(nn.CrossEntropyLoss, nn.modules.loss.CrossEntropyLoss)
+        self.assertIsNot(nn.CrossEntropyLoss, jt.nn.CrossEntropyLoss)
+        def body(dev):
+            weight = torch.tensor([0.75, 1.25], device=dev)
+            criterion = nn.CrossEntropyLoss(weight=weight, reduction="sum")
+            self.assertIn("weight", dict(criterion.named_buffers()))
+            self.assertIn("weight", criterion.state_dict())
+            self.assertEqual(list(criterion.parameters()), [])
+            x = torch.tensor([[1., -0.5], [-0.25, 0.75]], device=dev)
+            y = torch.tensor([0, 1], dtype=torch.long, device=dev)
+            expected = F.cross_entropy(x, y, weight=weight, reduction="sum")
+            np.testing.assert_array_equal(criterion(x, y).numpy(), expected.numpy())
+            criterion = criterion.to(dtype=torch.float64)
+            self.assertEqual(criterion.weight.dtype, torch.float64)
+        both_devices(body)
+
+    @unittest.skipUnless(getattr(jt.compiler, "has_cuda", False), "requires CUDA")
+    def test_frozen_cuda_bfloat16_autocast_loss_and_backward(self):
+        values = [[-1.1875, 1.5078125], [-1.3984375, 2.28125]]
+        expected_gradient = [[-0.46875, 0.46875], [0.0123291015625, -0.01226806640625]]
+        # Frozen CUDA Torch 2.11 values; no self-reference or relaxed tolerance.
+        with jt.flag_scope(use_cuda=1):
+            for module in (False, True):
+                for inside in (False, True):
+                    with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+                        x = torch.tensor(values, device="cuda", dtype=torch.bfloat16,
+                                         requires_grad=True)
+                        y = torch.tensor([0, 1], device="cuda", dtype=torch.long)
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        loss = (nn.CrossEntropyLoss()(x, y) if module
+                                else F.cross_entropy(x, y))
+                        self.assertEqual(loss.dtype, torch.float32)
+                        self.assertEqual(loss.item(), 1.395263671875)
+                        if inside:
+                            loss.backward()
+                    if not inside:
+                        loss.backward()
+                    np.testing.assert_array_equal(x.grad.float().cpu().numpy(), expected_gradient)
+
+    @unittest.skipUnless(getattr(jt.compiler, "has_cuda", False), "requires CUDA")
+    def test_cuda_autocast_all_ignored_zero_gradient(self):
+        with jt.flag_scope(use_cuda=1):
+            for reduction in ("none", "sum", "mean"):
+                x = torch.tensor([[1., -0.5], [-0.25, 0.75]], device="cuda",
+                                 dtype=torch.bfloat16, requires_grad=True)
+                y = torch.tensor([-100, -100], device="cuda", dtype=torch.long)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    loss = F.cross_entropy(x, y, reduction=reduction)
+                actual = loss.float().cpu().numpy()
+                if reduction == "mean":
+                    self.assertTrue(np.isnan(actual).all())
+                else:
+                    np.testing.assert_array_equal(actual, np.zeros_like(actual))
+                loss.sum().backward()
+                np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.zeros((2, 2)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
