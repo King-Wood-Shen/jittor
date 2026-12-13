@@ -72,6 +72,15 @@ class TestLayerNormInference(unittest.TestCase):
             for tensor_affine in (True, False):
                 self._check(rows, hidden, "float32", tensor_affine)
 
+    def test_block_reduction_handles_partial_vectors_and_empty_threads(self):
+        # Widths below a warp and off the vector boundary exercise empty
+        # Welford states; wide rows cover multiple four-value updates/thread.
+        # The oracle is independently evaluated in float64 by _check.
+        for hidden in (3, 17, 769, 3072, 4096):
+            for dtype in ("float16", "float32"):
+                with self.subTest(hidden=hidden, dtype=dtype):
+                    self._check(15, hidden, dtype, tensor_affine=True)
+
     def test_affine_cancellation_keeps_one_float32_rounding(self):
         # These rows have mean zero and variance 1/2. Near cancellation,
         # rounding the product before adding the bias loses a representable

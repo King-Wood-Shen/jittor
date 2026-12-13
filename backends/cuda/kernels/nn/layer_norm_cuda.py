@@ -277,10 +277,18 @@ def _block_rows_source(eps_value, hidden):
     # Formatted once per configuration: the source is a pure function
     # of these, and a BERT-base forward built it 25 times.
     return f"""
-        __device__ __forceinline__ float warp_sum(float value) {{
-            for (int offset = 16; offset > 0; offset >>= 1)
-                value += __shfl_down_sync(0xffffffff, value, offset);
-            return value;
+        __device__ __forceinline__ void welford_merge(
+                float& mean, float& m2, float& count,
+                float other_mean, float other_m2, float other_count) {{
+            float total = count + other_count;
+            if (total == 0.0f) return;
+            float delta = mean - other_mean;
+            float reciprocal = 1.0f / total;
+            float na = other_count * reciprocal;
+            float nb = count * reciprocal;
+            mean = fmaf(na, other_mean, nb * mean);
+            m2 = fmaf((delta * delta) * other_count, nb, other_m2 + m2);
+            count = total;
         }}
         __device__ __forceinline__ double warp_sum_double(double value) {{
             for (int offset = 16; offset > 0; offset >>= 1)
@@ -294,76 +302,56 @@ def _block_rows_source(eps_value, hidden):
             int tid = threadIdx.x;
             int lane = tid & 31;
             int warp = tid >> 5;
-            __shared__ float warp_buf[4];
+            __shared__ float upper_mean[2], upper_m2[2], upper_count[2];
             __shared__ float mean_shared;
             __shared__ float inv_std_shared;
             __shared__ double warp_double_buf[4];
             __shared__ double mean_double_shared;
             __shared__ double inv_std_double_shared;
             __shared__ int use_double;
-            // The row is read once and kept in registers: the mean pass, the
-            // variance pass and the write all want the same values, and
-            // re-reading them made this kernel move 4x the row where torch's
-            // Welford moves 2x -- measured 44.1 us against its 29.7 at
-            // b8 s256 d512, which is that ratio. Capped at 8 values per thread
-            // so a wide row falls back to re-reading rather than spilling.
-            constexpr int kPer = ({hidden} + 127) / 128;
-            constexpr bool kCache = kPer <= 8;
-            float cache[kCache ? kPer : 1];
-            float sum = 0.0f;
-            if (kCache) {{
-                int i = 0;
-                for (int j = tid; j < hidden; j += blockDim.x, ++i) {{
-                    cache[i] = static_cast<float>(x[row * hidden + j]);
-                    sum += cache[i];
-                }}
-            }} else {{
-                for (int j = tid; j < hidden; j += blockDim.x)
-                    sum += static_cast<float>(x[row * hidden + j]);
-            }}
-            sum = warp_sum(sum);
-            if (lane == 0) warp_buf[warp] = sum;
-            __syncthreads();
-            if (warp == 0) {{
-                float total = lane < 4 ? warp_buf[lane] : 0.0f;
-                total = warp_sum(total);
-                if (lane == 0) {{
-                    use_double = !isfinite(total);
-                    if (!use_double) mean_shared = total / hidden;
+            // Four contiguous values per thread, online Welford, then
+            // down-shuffle and inter-warp merges. The reduction order matters
+            // for low-precision rounding; explicit FMA also serves strict math.
+            float mean = 0.0f, m2 = 0.0f, count = 0.0f;
+            for (int vec = tid; vec < (hidden + 3) / 4; vec += blockDim.x) {{
+                #pragma unroll
+                for (int k = 0; k < 4; ++k) {{
+                    int j = vec * 4 + k;
+                    if (j < hidden) {{
+                        float value = static_cast<float>(x[row * hidden + j]);
+                        float delta = value - mean;
+                        count += 1.0f;
+                        mean = fmaf(delta, 1.0f / count, mean);
+                        m2 = fmaf(delta, value - mean, m2);
+                    }}
                 }}
             }}
-            __syncthreads();
-            if (!use_double) {{
-                float mean = mean_shared;
-                float var = 0.0f;
-                if (kCache) {{
-                    int i = 0;
-                    for (int j = tid; j < hidden; j += blockDim.x, ++i) {{
-                        float d = cache[i] - mean;
-                        var += d * d;
-                    }}
-                }} else {{
-                    for (int j = tid; j < hidden; j += blockDim.x) {{
-                        float d = static_cast<float>(
-                            x[row * hidden + j]) - mean;
-                        var += d * d;
-                    }}
-                }}
-                var = warp_sum(var);
-                if (lane == 0) warp_buf[warp] = var;
-                __syncthreads();
-                if (warp == 0) {{
-                    float total = lane < 4 ? warp_buf[lane] : 0.0f;
-                    total = warp_sum(total);
-                    if (lane == 0) {{
-                        use_double = !isfinite(total);
-                        if (!use_double)
-                            inv_std_shared = rsqrtf(
-                                total / hidden + {eps_value:.9g}f);
-                    }}
+            for (int offset = 16; offset > 0; offset >>= 1) {{
+                float other_mean = __shfl_down_sync(0xffffffff, mean, offset);
+                float other_m2 = __shfl_down_sync(0xffffffff, m2, offset);
+                float other_count = __shfl_down_sync(0xffffffff, count, offset);
+                welford_merge(mean, m2, count, other_mean, other_m2, other_count);
+            }}
+            for (int offset = 2; offset > 0; offset >>= 1) {{
+                if (lane == 0 && warp >= offset && warp < 2 * offset) {{
+                    upper_mean[warp - offset] = mean;
+                    upper_m2[warp - offset] = m2;
+                    upper_count[warp - offset] = count;
                 }}
                 __syncthreads();
+                if (lane == 0 && warp < offset)
+                    welford_merge(mean, m2, count, upper_mean[warp],
+                                  upper_m2[warp], upper_count[warp]);
+                __syncthreads();
             }}
+            if (tid == 0) {{
+                use_double = !isfinite(mean) || !isfinite(m2);
+                if (!use_double) {{
+                    mean_shared = mean;
+                    inv_std_shared = rsqrtf(m2 / hidden + {eps_value:.9g}f);
+                }}
+            }}
+            __syncthreads();
             if (use_double) {{
                 double double_sum = 0.0;
                 for (int j = tid; j < hidden; j += blockDim.x)
@@ -409,12 +397,10 @@ def _block_rows_source(eps_value, hidden):
             }} else {{
                 float mean = mean_shared;
                 float inv_std = inv_std_shared;
-                int i = 0;
-                for (int j = tid; j < hidden; j += blockDim.x, ++i) {{
+                for (int j = tid; j < hidden; j += blockDim.x) {{
                     float scale = static_cast<float>(weight[j]);
                     float offset = static_cast<float>(bias[j]);
-                    float xv = kCache ? cache[i]
-                                      : static_cast<float>(x[row * hidden + j]);
+                    float xv = static_cast<float>(x[row * hidden + j]);
                     y[row * hidden + j] = out0_type(
                         fmaf((xv - mean) * inv_std, scale, offset));
                 }}
