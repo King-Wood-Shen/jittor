@@ -109,6 +109,7 @@ _BACKEND_SPEC = ExternalBackendSpec(
         "JITTOR_FLASHATTN_JITTOR",
         "JITTOR_FLASH_ATTN_JITTOR_PROJECT_ROOT",
         "JITTOR_TORCH_PROJECT_ROOT",
+        "JITTOR_FLASH_ATTN_MATH_PROFILE",
         "JITTOR_FLASH_ATTN_HEAD_DIMS",
         "FLASH_ATTN_HEAD_DIMS",
         "JITTOR_FLASH_ATTN_DTYPES",
@@ -161,6 +162,9 @@ _BACKEND_LOAD_GENERATION = 0
 _BACKEND_PUBLICATION_TOKEN = None
 _LAST_ERROR: Optional[str] = None
 _LOADING = False
+# One immutable snapshot during the serialized build transaction; not a cache.
+_ACTIVE_OFFICIAL_MATH_CONFIG = None
+_OFFICIAL_MATH_BUILD_MARKER = object()
 _BACKEND_LOAD_LOCK = threading.RLock()
 _BORROW_INPUTS_CACHE = None
 _PACKED_SPLIT_STATS = {
@@ -188,6 +192,9 @@ from .official_build import (
     _official_sources,
     _official_compiled_specs,
     _official_flags,
+    _official_math_config,
+    _official_math_identity,
+    _validate_official_math_backend,
     _load_official_packed_flash_attention,
     _load_official_flash_attention,
 )
@@ -723,7 +730,9 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
     """Return the optional native flashattn_jittor backend module, if available."""
     global _BACKEND, _BACKEND_NAME, _BACKEND_CONFIG_KEY
     global _BACKEND_LOAD_GENERATION, _BACKEND_PUBLICATION_TOKEN
-    global _LAST_ERROR, _LOADING
+    global _LAST_ERROR, _LOADING, _ACTIVE_OFFICIAL_MATH_CONFIG
+    # Validate even when a previous backend/miss could otherwise be reused.
+    math_config = _official_math_config()
     if not enabled():
         _BACKEND = None
         _BACKEND_NAME = "disabled"
@@ -745,6 +754,7 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
                         _BACKEND_LOAD_GENERATION,
                         environment_epoch,
                     )
+                _validate_official_math_backend(_BACKEND, math_config)
                 return _BACKEND
             # A failed lookup also tracks auto-discovered source roots, so a
             # source tree appearing later in the process invalidates the miss.
@@ -755,6 +765,7 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
         return None
 
     _LOADING = True
+    _ACTIVE_OFFICIAL_MATH_CONFIG = math_config
     _BACKEND_LOAD_GENERATION += 1
     load_environment_epoch = backend_environment_epoch()
     _BACKEND_PUBLICATION_TOKEN = None
@@ -765,6 +776,7 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
         for root in explicit_roots:
             mod = _load_from_source_root(root)
             if mod is not None:
+                _validate_official_math_backend(mod, math_config)
                 _BACKEND = mod
                 _BACKEND_NAME = "%s:%s" % (getattr(mod, "__name__", "flashattn_jittor"), root)
                 _LAST_ERROR = None
@@ -773,6 +785,7 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
 
         mod = _import_from_known_modules()
         if mod is not None:
+            _validate_official_math_backend(mod, math_config)
             _BACKEND = mod
             _BACKEND_NAME = getattr(mod, "__name__", "flashattn_jittor")
             _LAST_ERROR = None
@@ -784,6 +797,7 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
                 continue
             mod = _load_from_source_root(root)
             if mod is not None:
+                _validate_official_math_backend(mod, math_config)
                 _BACKEND = mod
                 _BACKEND_NAME = "%s:%s" % (getattr(mod, "__name__", "flashattn_jittor"), root)
                 _LAST_ERROR = None
@@ -821,7 +835,31 @@ def _load_backend_locked(force: bool = False) -> Optional[ModuleType]:
                         publication_epoch,
                     )
         finally:
+            _ACTIVE_OFFICIAL_MATH_CONFIG = None
             _LOADING = False
+
+
+def backend_math_profile(backend: Optional[ModuleType] = None) -> Optional[dict]:
+    """Report an already loaded controlled build; never load or compile a backend.
+
+    Uncontrolled installed/custom modules have no verifiable profile here.
+    Passing an older backend reports its own immutable build, not current env.
+    """
+    if backend is None:
+        backend = _BACKEND
+    config = getattr(backend, "_flashattn_jittor_math_config", None)
+    if (not getattr(backend, "_flashattn_jittor_official", False)
+            or getattr(backend, "_flashattn_jittor_math_builder", None) is not _OFFICIAL_MATH_BUILD_MARKER
+            or config is None):
+        return None
+    return {
+        "profile": config[0],
+        "cflags": list(config[1]),
+        "cuda_cflags": list(config[2]),
+        "build_identity": _official_math_identity(config),
+        "controlled_official_build": True,
+        "core_strict_contract": False,
+    }
 
 
 def is_available() -> bool:

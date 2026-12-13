@@ -348,3 +348,41 @@ dim 0：改前改后同为 2.47e-3。这不是退化——**NumPy 在同一形�
   这些设置什么时候被读取。
 - [流水式惰性执行](pipelined-execution.md)：`auto_flush_ops` 是干什么用的。
 - [设备与放置](device-placement.md)：先确认两边真的在你以为的设备上，再对拍。
+
+
+## 显式 FlashAttention 扩展编译 profile
+
+`JITTOR_FLASH_ATTN_MATH_PROFILE` 是可选的进程级配置，未设置时为 `official`。
+它控制本兼容层从官方 FlashAttention 源码构建扩展时使用的数学选项；不是核心
+`jt.flags.cuda_kernel_math="strict"` 的完整契约，也不是对独立 Native 二进制
+编译选项的证明。启用 profile 不等于某个下游工作负载已通过验收。
+
+| profile | 本构建器的数学选项 |
+| --- | --- |
+| `official`（默认） | 保留既有 `--use_fast_math`，不定义 `UNFUSE_FMA` |
+| `torch_sdpa`（显式选择） | 去掉 `--use_fast_math`，为 C++/CUDA 定义 `UNFUSE_FMA` |
+
+```bash
+export JITTOR_FLASH_ATTN_MATH_PROFILE=torch_sdpa
+```
+
+这是整个进程的主动选择，影响经此 loader 新取得的直接 `flash_attn` 与 Torch SDPA
+调用；没有自动按 API 分流，也不承诺默认安装已与 Torch 数值对齐。该变量只接受表中
+两个值。非默认 profile 不接受缺少匹配受控构建身份的已安装模块、自定义 manifest
+或其他后端；它们不能仅凭一个环境变量就被认定已使用指定选项。
+
+profile 与实际 flags 一起进入 low-level 和 packed 的构建目录身份；packed 在同一
+加载事务中链接对应的 low-level。改变配置使后续 lookup 使用新的加载 generation；
+已经取得的 callable 仍引用原构建。不要在其他线程运行时反复改变进程环境来选择
+单个算子的 profile。若环境在构建中变化，该次结果不作为新配置的缓存发布。
+
+```python
+from jittor.compat.shim.backends import flash_attention
+backend = flash_attention.load_backend()  # 可能构建扩展
+info = flash_attention.backend_math_profile(backend)  # 只读，不加载/编译
+```
+
+查询返回受控构建的实际 profile、C++/CUDA flags 和构建身份的副本；未加载或非受控
+模块返回 `None`。不传 backend 时查询当前已加载对象，而不是当前环境请求；传入旧
+backend 会报告该旧对象的构建身份。结果不证明 Native 的编译配置，也不授予性能或
+模型正确性结论。profile 的真实 CUDA 验收应记录实际编译命令、设备和无回退证据。

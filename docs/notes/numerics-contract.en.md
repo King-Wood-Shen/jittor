@@ -430,3 +430,48 @@ repository's
   for.
 - [Devices and placement](device-placement.en.md): confirm both sides really are on
   the device you think before comparing.
+
+
+## Explicit FlashAttention extension math profile
+
+`JITTOR_FLASH_ATTN_MATH_PROFILE` is an optional process-wide setting, defaulting
+to `official`. It controls the math options used when this compatibility layer
+builds an extension from official FlashAttention sources. It is neither the full
+core `jt.flags.cuda_kernel_math="strict"` contract nor evidence of an independent
+Native binary's compiler flags. Selecting a profile grants no downstream acceptance.
+
+| Profile | Math options used by this builder |
+| --- | --- |
+| `official` (default) | Preserve existing `--use_fast_math`; do not define `UNFUSE_FMA` |
+| `torch_sdpa` (explicit) | Remove `--use_fast_math`; define `UNFUSE_FMA` for C++ and CUDA |
+
+```bash
+export JITTOR_FLASH_ATTN_MATH_PROFILE=torch_sdpa
+```
+
+This is a deliberate choice for the whole process, affecting newly looked-up
+direct `flash_attn` and Torch SDPA calls through this loader. There is no automatic
+per-API routing or claim that the default installation matches Torch numerically.
+Only the two values above are accepted. A non-default profile rejects installed
+modules, custom manifests and other backends without matching controlled build
+identity; setting an environment variable cannot establish their compiler options.
+
+The profile and actual flags participate in both low-level and packed build
+identities. Packed links its matching low-level build within one load transaction.
+A setting change gives subsequent lookups a new load generation; existing callable
+references retain their original build. Do not change process environment repeatedly
+to select individual operations while other threads are running. A build racing an
+environment change is not published as a cache entry for the new configuration.
+
+```python
+from jittor.compat.shim.backends import flash_attention
+backend = flash_attention.load_backend()  # May build an extension.
+info = flash_attention.backend_math_profile(backend)  # Read-only; no loading/building.
+```
+
+The query returns copies of a controlled build's actual profile, C++/CUDA flags
+and build identity, or `None` for an unloaded or uncontrolled backend. Without an
+argument it describes the already-loaded object, not the current environment's
+request; passing an older backend describes that object's build. This does not
+establish Native compiler options or grant performance/model acceptance. Real CUDA
+validation must record actual compile commands, devices and no-fallback evidence.
