@@ -1,0 +1,10 @@
+{
+  "description": "Frozen BF16 RMSNorm row: Native FP32 vec4 reduction reaches a BF16 midpoint before affine multiplication.",
+  "epsilon": 1e-06,
+  "encoding": "little-endian BF16 uint16, base64",
+  "input": "yjvBumW7zzuxOyE7Rjupu607VLsauxo4JTv4OjU8qDs8uzS/u7vXur67IjtFv0c7YDgkvAE76biKOxI8z7sbu2I5FzxUvJK7xrvvOle7Cjy8u468XLxOPIm7k7u1PCQ8mrvCPPo8kbwCvdc7Ib1vPZi8E77+PbE+Fz2jPsK9x70YOhm8n7lDO6G6ArxQuv86aDusOzw/cDstvKY6iDvMuwY8Q7pWO8o7vbvUuxM7o7uFOjU70LlKv8A4VTtFu9I62DyOu3K8xboZuqo7SbudO3m8czxrP4+8nDyvPNc7FzzlupA8hL8BPfK84Lsiveg9mr30vby+MD59Psa+i0Cluw==",
+  "weight": "Nz9xP7U/Aj8PP64/HT+pP7s/pj+1P7I/xD9IP6g/0z/KP965rz+9P8w/xD9lOcQ/zD/JP74/C0DHP5w/vD+9P0hAqD/JP8Y/Lz/HP5E/wz/KP8Y/QUDDP88/rT8cQJs/dj9pQBZBqD/SP/Y/AkD4P1VA7D8RQMk/PkAPQGhAxD/JP44/TT6NP7M/1T75P7M/jD+oP2w6oz+IP8g/tj9YP7o/rD+zP60/nD+tP/c/wj+wP7g/yT+lOME/3T/LP84/xz3nP9c/zT8WQMo/DUDbP9g/1D8nPd4/2j8JQJI/F0AcQJo/oT0QQOs/vj/EP78/vD8IQKc/AUDBP/0/2z9NQA==",
+  "expected": "KDxTuzy89DvmO/47jTuBvJM8ILz9u/k4EzxhOwo9oTwsvDU6lLy5u7C8EDzNuTE8TzkVvd87E7p5PM88sLwFvM065jxBvYO8HbzYOw689DysvH+9wb02PYG8Z7wAPuY8LLxNPio/XL34vfA8Pr6HPhO+Hr8nP6I/gj7TP0y/sb4LO8W8FLn5O4O7+7tru887FDyDPMk6MTzWvJc7YTxIvOM8GLsuPJ88hrymvCU8j7xUOxc8vroXuag5VTw2vMQ7wzuVvG29t7tRu5s8gLycPHW9aj2xPZC9mj3ZPY88Tj0ivEk9QL4pPgG+wbwQvsk+g74Xv46/Tj9eP+O/ikEavQ==",
+  "Native_mean": 0.18534985184669495,
+  "Native_inverse": 2.32275128364563
+}

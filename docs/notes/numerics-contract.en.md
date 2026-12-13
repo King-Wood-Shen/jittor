@@ -475,3 +475,28 @@ argument it describes the already-loaded object, not the current environment's
 request; passing an older backend describes that object's build. This does not
 establish Native compiler options or grant performance/model acceptance. Real CUDA
 validation must record actual compile commands, devices and no-fallback evidence.
+
+
+## CUDA inference RMSNorm reduction at width 128
+
+CUDA no-gradient plain and fused-add RMSNorm share an FP32 reduction grouping
+when the final dimension is 128: each lane of one warp sequentially sums the
+squares of four adjacent elements, followed by the 16, 8, 4, 2, 1 shuffle tree.
+Each square is separately rounded to FP32. The existing 128 threads, four
+warps and operator-call ABI remain unchanged. This grouping prevents rare BF16
+midpoints from rounding to different neighbors due to FP32 reduction order;
+it does not special-case any token, head or channel.
+
+Fused-add first rounds the input-plus-residual sum to the input type, then
+uses the same reduction; its returned residual remains that input-type sum.
+Epsilon, reciprocal-square-root computation and conversion of the normalized
+value to the output type before multiplying the weight retain their existing
+order. Training RMSNorm, other widths and ROCm/Corex legacy paths retain their
+existing implementations. This change makes no new legacy hardware-validation
+claim.
+
+Regressions cover a small frozen BF16 midpoint fixture, agreement between the
+public module shortcut and direct CUDA provider, a readonly reduction observer,
+fixed-seed dtype/width controls, fused agreement with a separately rounded
+residual, and zero/nonfinite values. Single-operator agreement does not grant
+whole-model or downstream official L2 acceptance.

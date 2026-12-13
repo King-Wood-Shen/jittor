@@ -386,3 +386,21 @@ info = flash_attention.backend_math_profile(backend)  # 只读，不加载/编�
 模块返回 `None`。不传 backend 时查询当前已加载对象，而不是当前环境请求；传入旧
 backend 会报告该旧对象的构建身份。结果不证明 Native 的编译配置，也不授予性能或
 模型正确性结论。profile 的真实 CUDA 验收应记录实际编译命令、设备和无回退证据。
+
+
+## CUDA 宽 128 的推理 RMSNorm 归约
+
+CUDA 的无梯度 plain 与 fused-add RMSNorm 在最后一维为 128 时采用相同的 FP32
+归约分组：一个 warp 的每个 lane 顺序累加四个相邻元素的平方，再按
+16、8、4、2、1 的 shuffle 树求和。平方先单独舍入到 FP32，保留原 128 个线程、
+四个 warp 与算子调用 ABI。这个分组可避免极少数 BF16 中点在不同 FP32
+归约顺序下向不同邻值舍入；它不是针对某个 token、head 或通道的修正。
+
+fused-add 先把 residual 与输入之和舍入到输入类型，再使用同一归约；返回的
+residual 仍为该输入类型的和。epsilon、倒平方根计算、归一化结果先转换到输出
+类型再乘权重的顺序均保留。训练 RMSNorm、其他宽度以及 ROCm/Corex legacy
+路径继续使用各自既有实现；本项不声明 legacy 的新硬件验收。
+
+回归包括小型冻结 BF16 中点样本、公开模块快捷入口与直接 CUDA provider 的
+一致性、只读归约观察器、固定随机 dtype/宽度对照、先舍入 residual 的 fused
+一致性及零和非有限值。单算子一致不授予整模型或下游官方 L2 通过。

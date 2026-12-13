@@ -65,7 +65,56 @@ def _rms_norm_contract(x, gamma, epsilon, residual=None):
     return hidden_size, threads, threads // 32, epsilon_value
 
 
+# CUDA's width-128 FP32 reduction groups four adjacent values per lane.
+# Keep both inference entry points on this same grouping, including the
+# explicit square rounding before sequential addition. Legacy backends retain
+# the existing scalar-per-thread tree and do not compile CUDA intrinsics.
+_RMS_NORM_VEC4_HELPER = r"""
+#if !defined(IS_ROCM) && !defined(IS_COREX)
+    __device__ __forceinline__ float rms_norm_square_sum4(
+            float a, float b, float c, float d) {
+        float sum = 0.0f;
+        sum += __fmul_rn(a, a);
+        sum += __fmul_rn(b, b);
+        sum += __fmul_rn(c, c);
+        sum += __fmul_rn(d, d);
+        return sum;
+    }
+#endif
+"""
+
+
+def _rms_norm_sum_source(hidden_size, value_source):
+    """One shared tree for plain and rounded-residual inference inputs."""
+    return r"""
+        float sum = 0.0f;
+#if !defined(IS_ROCM) && !defined(IS_COREX)
+        if (%(hidden_size)d == 128) {
+            if (warp == 0) {
+                float values[4];
+                #pragma unroll
+                for (int item = 0; item < 4; ++item) {
+                    int dim = lane * 4 + item;
+                    %(value_source)s
+                    values[item] = value;
+                }
+                sum = rms_norm_square_sum4(
+                    values[0], values[1], values[2], values[3]);
+            }
+        } else
+#endif
+        {
+            for (int dim = tid; dim < %(hidden_size)d; dim += blockDim.x) {
+                %(value_source)s
+                sum += value * value;
+            }
+        }
+        sum = warp_sum(sum);
+    """ % {"hidden_size": hidden_size, "value_source": value_source}
+
+
 _RMS_NORM_SOURCE = r"""
+%(vec4_helper)s
     __device__ __forceinline__ float warp_sum(float value) {
         for (int offset = 16; offset > 0; offset >>= 1)
             value += __shfl_down_sync(0xffffffff, value, offset);
@@ -79,12 +128,7 @@ _RMS_NORM_SOURCE = r"""
         int warp = tid >> 5;
         __shared__ float warp_buf[%(warps)d];
         __shared__ float inverse_rms;
-        float sum = 0.0f;
-        for (int dim = tid; dim < %(hidden_size)d; dim += blockDim.x) {
-            float value = static_cast<float>(x[row * %(hidden_size)d + dim]);
-            sum += value * value;
-        }
-        sum = warp_sum(sum);
+%(sum_source)s
         if (lane == 0) warp_buf[warp] = sum;
         __syncthreads();
         if (warp == 0) {
@@ -117,6 +161,9 @@ def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
     builds the same operator from, so the two cannot drift apart.
     """
     return cached_source(_RMS_NORM_SOURCE, {
+        "vec4_helper": _RMS_NORM_VEC4_HELPER,
+        "sum_source": _rms_norm_sum_source(hidden_size,
+            "float value = static_cast<float>(x[row * %d + dim]);" % hidden_size),
         "epsilon": epsilon_value,
         "hidden_size": hidden_size,
         "threads": threads,
@@ -155,6 +202,7 @@ def _fused_add_rms_norm_cuda(x, residual, gamma, epsilon=1e-6):
         return None
     hidden_size, threads, warps, epsilon_value = contract
     cuda_src = cached_source(r"""
+%(vec4_helper)s
     __device__ __forceinline__ float warp_sum(float value) {
         for (int offset = 16; offset > 0; offset >>= 1)
             value += __shfl_down_sync(0xffffffff, value, offset);
@@ -169,15 +217,7 @@ def _fused_add_rms_norm_cuda(x, residual, gamma, epsilon=1e-6):
         int warp = tid >> 5;
         __shared__ float warp_buf[%(warps)d];
         __shared__ float inverse_rms;
-        float sum = 0.0f;
-        for (int dim = tid; dim < %(hidden_size)d; dim += blockDim.x) {
-            int index = row * %(hidden_size)d + dim;
-            // The residual sum in the input's type, as `x + residual` is.
-            float value = static_cast<float>(out1_type(static_cast<float>(x[index])
-                                                       + static_cast<float>(residual[index])));
-            sum += value * value;
-        }
-        sum = warp_sum(sum);
+%(sum_source)s
         if (lane == 0) warp_buf[warp] = sum;
         __syncthreads();
         if (warp == 0) {
@@ -202,6 +242,11 @@ def _fused_add_rms_norm_cuda(x, residual, gamma, epsilon=1e-6):
         in0_p, in1_p, in2_p, out0_p, out1_p);
     CHECK(0 == cudaGetLastError());
     """, {
+        "vec4_helper": _RMS_NORM_VEC4_HELPER,
+        "sum_source": _rms_norm_sum_source(hidden_size,
+            "int index = row * %d + dim;\n"
+            "float value = static_cast<float>(out1_type(static_cast<float>(x[index])"
+            " + static_cast<float>(residual[index])));" % hidden_size),
         "epsilon": epsilon_value,
         "hidden_size": hidden_size,
         "threads": threads,
