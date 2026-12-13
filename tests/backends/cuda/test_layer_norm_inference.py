@@ -75,7 +75,7 @@ class TestLayerNormInference(unittest.TestCase):
     def test_affine_cancellation_keeps_one_float32_rounding(self):
         # These rows have mean zero and variance 1/2. Near cancellation,
         # rounding the product before adding the bias loses a representable
-        # half subnormal. A float64 oracle evaluates the affine operation on
+        # half value. A float64 oracle evaluates the affine operation on
         # the public float32 normalizer, then rounds once to float32.
         for rows, hidden in ((2, 3072), (1024, 4)):
             values = np.tile(np.array([-1, 0, 1, 0], dtype="float32"),
@@ -83,17 +83,17 @@ class TestLayerNormInference(unittest.TestCase):
             for dtype in ("float16", "float32"):
                 with self.subTest(rows=rows, hidden=hidden, dtype=dtype):
                     x = jt.array(values).cast(dtype)
-                    weight = jt.full((hidden,), 1.5, dtype=dtype)
-                    bias = jt.full((hidden,), -2.0, dtype=dtype)
+                    weight = jt.full((hidden,), 1.001953125, dtype=dtype)
+                    bias = jt.full((hidden,), -1.3359375, dtype=dtype)
                     with jt.no_grad():
                         normalized = jt.nn.layer_norm(
                             x.float32(), (hidden,), eps=0.0625).numpy()
                         got = jt.nn.layer_norm(
                             x, (hidden,), weight, bias, 0.0625).numpy()
-                    want = (normalized.astype("float64") * 1.5 - 2.0)
+                    want = (normalized.astype("float64") * 1.001953125 - 1.3359375)
                     want = want.astype("float32").astype(dtype)
-                    separate = (normalized * np.float32(1.5)
-                                - np.float32(2.0)).astype(dtype)
+                    separate = (normalized * np.float32(1.001953125)
+                                - np.float32(1.3359375)).astype(dtype)
                     self.assertTrue(np.any(want != separate),
                                     "fixture must expose the affine rounding boundary")
                     np.testing.assert_array_equal(got, want)
