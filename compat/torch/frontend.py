@@ -85,13 +85,19 @@ def _placement_request(backend, device, like=None, default_placement=True):
     ``with torch.device(...)`` still applies.
     """
     if device is None:
-        if isinstance(like, backend.Var) and like.placement_backend >= 0:
-            return int(like.placement_backend), max(int(like.device_id), 0)
+        if isinstance(like, backend.Var):
+            if like.placement_backend >= 0:
+                return int(like.placement_backend), max(int(like.device_id), 0)
+            # A native Var may follow runtime placement (-1) while its storage
+            # and effective device are CUDA. Preserve that device when importing
+            # it into the frontend, rather than applying the factory default.
+            device = like.device
         # `with torch.device(d):` -- torch builds new tensors on `d`. `like`
         # keeps priority above because `torch.empty_like(x)` inherits x's
         # device rather than the ambient context's.
         from .types import active_device_context
-        device = active_device_context()
+        if device is None:
+            device = active_device_context()
         if device is None and not default_placement:
             return None
         if device is None:

@@ -54,6 +54,7 @@ from .extra_api import (
     conv1d_init,
     conv2d_init,
     conv3d_init,
+    layer_norm_init,
     pad_sequence,
     remove_weight_norm,
     spectral_norm,
@@ -509,6 +510,13 @@ def _install_nn_extras(nn, registry=None):
         conv3d_cls.__init__ = conv3d_init
         conv3d_cls._torch_dtype_patched = True
 
+    layer_norm_cls = getattr(nn, "LayerNorm", None)
+    if (layer_norm_cls is not None and
+            not getattr(layer_norm_cls, "_torch_dtype_patched", False)):
+        native_layer_norm_init = layer_norm_cls.__init__
+        layer_norm_cls.__init__ = layer_norm_init
+        layer_norm_cls._torch_dtype_patched = True
+
     embedding_cls = getattr(nn, "Embedding", None)
     if (embedding_cls is not None and
             not getattr(embedding_cls, "_torch_dtype_patched", False)):
@@ -525,6 +533,7 @@ def _install_nn_extras(nn, registry=None):
         "native_conv1d_init": locals().get("native_conv1d_init"),
         "native_conv2d_init": locals().get("native_conv2d_init"),
         "native_conv3d_init": locals().get("native_conv3d_init"),
+        "native_layer_norm_init": locals().get("native_layer_norm_init"),
         "native_embedding_init": locals().get("native_embedding_init"),
     })
 

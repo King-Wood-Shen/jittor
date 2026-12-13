@@ -6,7 +6,7 @@ import os
 
 import jittor as jt
 from jittor._runtime.core_api import _output_requires_grad, _stop_grad_outputs
-from jittor._runtime.dispatch import native_rule, optional_kernel
+from jittor._runtime.dispatch import dispatch_context, native_rule, optional_kernel
 
 
 @native_rule("layer_norm_inference")
@@ -453,6 +453,13 @@ def _layer_norm_no_grad_cuda(
             cuda_src=_block_rows_source_scalar(eps_value, hidden, offset_literal, scale_literal),
         )
         return y
+    if (allow_bfloat16 and hidden in (1024, 4096) and int(x.numel()) > 0
+            and all(_jittor_dtype_name(v.dtype) == "bfloat16" for v in (x, weight, bias))
+            and dispatch_context(x, weight, bias).backend == "cuda"):
+        y = jt.code(x.shape, x.dtype, [x, weight, bias],
+                    cuda_header=_BF16_WELFORD_HEADER,
+                    cuda_src=_bf16_welford_affine_source(hidden, eps_value))
+        return _stop_grad_outputs(y)
     y = jt.code(x.shape, x.dtype, [x, weight, bias],
                 cuda_src=_affine_source(hidden, eps_value, _warp_rows(x, hidden)))
     return _stop_grad_outputs(y)
@@ -472,3 +479,99 @@ def _affine_source(hidden, eps_value, warp):
         return (_warp_rows_source(hidden, eps_value, affine)
                 + _warp_rows_launch(hidden, "in0_p, in1_p, in2_p, out0_p"))
     return _block_rows_source(eps_value, hidden)
+
+
+_BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n"
+
+@functools.lru_cache(maxsize=256)
+def _bf16_welford_affine_source(hidden, eps):
+    """BF16 affine inference, width1024/4096: FP32 Welford with explicit FMA.
+
+    BF16 rounds differences near halfway values to different outputs when the
+    statistics or affine contraction change. Keep the vec4/128-thread reduction
+    order of the independently verified Native CUDA reference. This entry is
+    deliberately restricted to BF16 input/affine and the verified width; the
+    existing float16/float32, scalar and other-width paths are unchanged.
+    """
+    assert hidden in (1024, 4096)
+    return f"""
+    __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
+            jt_ln_bf16_state s, float value) {{
+        float delta = value - s.mean, count = s.count + 1.f;
+        float mean = __fmaf_rn(delta, 1.f / count, s.mean);
+        return {{mean, __fmaf_rn(delta, value - mean, s.sigma), count}};
+    }}
+    __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_combine(
+            jt_ln_bf16_state b, jt_ln_bf16_state a) {{
+        float delta = b.mean - a.mean, count = a.count + b.count;
+        if (count == 0.f) return {{0.f, 0.f, 0.f}};
+        float reciprocal = 1.f / count;
+        float na = a.count * reciprocal, nb = b.count * reciprocal;
+        return {{__fmaf_rn(na, a.mean, nb * b.mean),
+                 __fmaf_rn(delta * delta * a.count, nb, a.sigma + b.sigma),
+                 count}};
+    }}
+    __global__ void jt_ln_bf16_welford(
+            in0_type* x, in1_type* weight, in2_type* bias, out0_type* y) {{
+        long long row = blockIdx.x, offset = row * {hidden};
+        int lane = threadIdx.x, warp = threadIdx.y, tid = lane + 32 * warp;
+        __shared__ float shared[6];
+        __shared__ double wide[2];
+        jt_ln_bf16_state s = {{0.f, 0.f, 0.f}};
+        for (int vec = tid; vec < {hidden // 4}; vec += 128) {{
+            #pragma unroll
+            for (int k = 0; k < 4; ++k)
+                s = jt_ln_bf16_online(s, float(x[offset + 4 * vec + k]));
+        }}
+        for (int o = 16; o; o >>= 1) {{
+            jt_ln_bf16_state other = {{
+                __shfl_down_sync(0xffffffffu, s.mean, o),
+                __shfl_down_sync(0xffffffffu, s.sigma, o),
+                __shfl_down_sync(0xffffffffu, s.count, o)}};
+            s = jt_ln_bf16_combine(s, other);
+        }}
+        for (int o = 2; o; o >>= 1) {{
+            if (lane == 0 && warp >= o && warp < 2 * o) {{
+                int j = warp - o;
+                shared[2 * j] = s.mean;
+                shared[2 * j + 1] = s.sigma;
+                shared[4 + j] = s.count;
+            }}
+            __syncthreads();
+            if (lane == 0 && warp < o) {{
+                jt_ln_bf16_state other = {{
+                    shared[2 * warp], shared[2 * warp + 1], shared[4 + warp]}};
+                s = jt_ln_bf16_combine(s, other);
+            }}
+            __syncthreads();
+        }}
+        if (tid == 0) {{ shared[0] = s.mean; shared[1] = s.sigma / {hidden}.f; }}
+        __syncthreads();
+        float mean = shared[0], variance = shared[1];
+        // Retain FP64 overflow protection for finite extreme BF16 operands.
+        if (!isfinite(mean) || !isfinite(variance)) {{
+            if (tid == 0) {{
+                double sum = 0.0;
+                for (int j = 0; j < {hidden}; ++j) sum += double(x[offset + j]);
+                double m = sum / {hidden}, var = 0.0;
+                for (int j = 0; j < {hidden}; ++j) {{
+                    double d = double(x[offset + j]) - m; var += d * d;
+                }}
+                wide[0] = m;
+                wide[1] = 1.0 / sqrt(var / {hidden} + {eps:.17g});
+            }}
+            __syncthreads();
+            for (int j = tid; j < {hidden}; j += 128)
+                y[offset + j] = out0_type((double(x[offset + j]) - wide[0])
+                    * wide[1] * double(weight[j]) + double(bias[j]));
+            return;
+        }}
+        float inv = rsqrtf(variance + {eps:.9g}f);
+        for (int j = tid; j < {hidden}; j += 128) {{
+            float normalized = inv * (float(x[offset + j]) - mean);
+            y[offset + j] = out0_type(__fmaf_rn(float(weight[j]), normalized, float(bias[j])));
+        }}
+    }}
+    long long rows = in0->num / {hidden};
+    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, in2_p, out0_p);
+    """

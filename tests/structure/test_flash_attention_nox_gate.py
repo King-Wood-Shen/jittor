@@ -89,3 +89,67 @@ def test_flash_session_rejects_missing_configuration_before_interpreter(monkeypa
     with pytest.raises(AssertionError, match="FlashAttention"):
         module["ecosystem_flash_attention"](session)
     assert not session.calls
+
+
+_FLASH_BUILD_SOURCE = (Path(__file__).resolve().parents[2]
+                       / "python/jittor/compat/shim/backends/flash_attention/official_build.py")
+
+def _flash_build_contract_namespace(monkeypatch, tmp_path):
+    """Exercise real build functions without importing the device runtime."""
+    import ast
+    import hashlib
+    import pathlib
+    import sys
+    import types
+
+    source = _FLASH_BUILD_SOURCE
+    tree = ast.parse(source.read_text())
+    selected = {"_official_flags", "_official_build_dir", "_official_packed_build_dir",
+                "_official_import_identity"}
+    module = ast.parse("")
+    module.body = [node for node in tree.body
+                   if (isinstance(node, ast.ImportFrom) and node.module == "__future__")
+                   or (isinstance(node, ast.FunctionDef) and node.name in selected)]
+    name = "_flash_build_precision_contract_facade"
+    facade = types.ModuleType(name)
+    namespace = {"__package__": name, "pathlib": pathlib}
+    exec(compile(module, str(source), "exec"), namespace)
+    facade.os = os
+    facade.pathlib = pathlib
+    facade.hashlib = hashlib
+    facade.subprocess = types.SimpleNamespace(
+        check_output=lambda *args, **kwargs: "fixed-source-head\n", DEVNULL=-3)
+    facade.EXPECTED = (OSError,)
+    facade.swallowed = lambda *args: None
+    facade._official_head_dims = lambda root: ["64"]
+    facade._official_dtypes = lambda: ["bf16"]
+    facade._official_flags = namespace["_official_flags"]
+    facade._default_build_root = lambda *parts: str(tmp_path.joinpath("cache", *parts))
+    facade._BACKEND_LOAD_GENERATION = 0
+    monkeypatch.setitem(sys.modules, name, facade)
+    return namespace, facade
+
+
+def test_official_flash_uses_native_score_and_normalization_rounding(monkeypatch, tmp_path):
+    functions, _ = _flash_build_contract_namespace(monkeypatch, tmp_path)
+    _, cuda = functions["_official_flags"]()
+    assert "-DUNFUSE_FMA" in cuda
+    assert "--prec-div=true" in cuda
+    assert cuda.index("--prec-div=true") > cuda.index("--use_fast_math")
+
+
+def test_official_flash_math_policy_separates_both_binary_and_import_identities(monkeypatch, tmp_path):
+    functions, facade = _flash_build_contract_namespace(monkeypatch, tmp_path)
+    root = tmp_path / "upstream"
+    root.mkdir()
+    common, cuda = functions["_official_flags"]()
+    first = [functions[key](root) for key in ("_official_build_dir", "_official_packed_build_dir")]
+    assert first == [functions[key](root) for key in ("_official_build_dir", "_official_packed_build_dir")]
+    facade._official_flags = lambda: (common, cuda + ["--prec-div=false"])
+    changed = [functions[key](root) for key in ("_official_build_dir", "_official_packed_build_dir")]
+    assert all(a != b for a, b in zip(first, changed))
+    for index, module_name in enumerate(("flash_attn_2_cuda_jittor", "flash_attn_2_cuda_jittor_packed")):
+        before = functions["_official_import_identity"]("contract", first[index], module_name)
+        after = functions["_official_import_identity"]("contract", changed[index], module_name)
+        assert before != after
+        assert before.rsplit(".", 1)[-1] == after.rsplit(".", 1)[-1] == module_name

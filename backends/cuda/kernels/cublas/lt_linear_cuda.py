@@ -84,6 +84,9 @@ _CANDIDATES = 8
 #: larger hole in that pool between calls.
 _WORKSPACE = 8 << 20
 
+# Native BF16 bias inference keeps the first heuristic within its 1 MiB cap.
+_BF16_BIAS_WORKSPACE = 1 << 20
+
 #: `dsize_` as `src/type/nano_string.h` defines it: 2**code is the byte width.
 _DSIZE = {"float16": 1, "bfloat16": 1, "float32": 2, "float64": 3}
 
@@ -93,6 +96,7 @@ _HEADER = r"""
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdio>
+#include <cstdint>
 #include "core/executor.h"
 #include "mem/allocator.h"
 #include "runtime/float32_precision.h"
@@ -108,6 +112,14 @@ static cublasHandle_t jt_blas_handle() {
     static cublasHandle_t handle = nullptr;
     if (!handle) cublasCreate(&handle);
     return handle;
+}
+
+// Native preferences describe actual pointer alignment, including offset views.
+static uint32_t jt_lt_alignment(const void* pointer) {
+    uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+    uint32_t result = 256;
+    while (result > 1 && address % result) result /= 2;
+    return result;
 }
 
 // The workspace of one call, from the executor's temporary pool, as cuDNN's
@@ -399,22 +411,63 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
         cublasLtMatrixLayoutCreate(&lc, {ct}, cout, rows, cout);
     }}
 
+    const bool native_bias = {"true" if dtype == "bfloat16" and has_bias else "false"}
+        && reduction_policy == jittor::BF16_ALLOW_REDUCED;
     static JtLtChoice choices[9];
+    static uint32_t previous_alignments[9][4] = {{}};
+    uint32_t alignments[4] = {{}};
+    bool alignment_changed = false;
+    if (native_bias) {{
+        alignments[0] = jt_lt_alignment(in1_p);
+        alignments[1] = jt_lt_alignment(in0_p);
+        alignments[2] = jt_lt_alignment(out0_p);
+        // Native gemm_and_bias derives D alignment from the bias pointer.
+        alignments[3] = jt_lt_alignment({"in2_p" if has_bias else "out0_p"});
+        for (int k = 0; k < 4; ++k)
+            alignment_changed |= alignments[k] != previous_alignments[choice_slot][k];
+    }}
     JtLtChoice& choice = choices[choice_slot];
-    if (!choice.ready) {{
-        choice.ready = true;
-        JtLtWorkspace probe({_WORKSPACE});
+    if (!choice.ready || alignment_changed) {{
+        choice.ready = false;
+        choice.usable = false;
+        size_t limit = native_bias ? {_BF16_BIAS_WORKSPACE} : {_WORKSPACE};
+        JtLtWorkspace probe(limit);
         void* ws = probe.ptr;
-        size_t wsize = ws ? (size_t){_WORKSPACE} : 0;
+        size_t wsize = ws ? limit : 0;
         cublasLtMatmulPreference_t pref = nullptr;
         cublasLtMatmulPreferenceCreate(&pref);
         cublasLtMatmulPreferenceSetAttribute(
             pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsize, sizeof(wsize));
         jittor::cublaslt_bf16_reduction_preference(pref, {forward_reduction});
+        if (native_bias) {{
+            const cublasLtMatmulPreferenceAttributes_t attrs[4] = {{
+                CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES,
+                CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES,
+                CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES,
+                CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES
+            }};
+            for (int k = 0; k < 4; ++k) {{
+                checkCudaErrors(cublasLtMatmulPreferenceSetAttribute(pref, attrs[k],
+                                                     &alignments[k], sizeof(uint32_t)));
+                previous_alignments[choice_slot][k] = alignments[k];
+            }}
+        }}
         cublasLtMatmulHeuristicResult_t cand[{_CANDIDATES}];
         int found = 0;
-        cublasLtMatmulAlgoGetHeuristic(lt, op, la, lb, lc, lc, pref,
-                                       {_CANDIDATES}, cand, &found);
+        cublasStatus_t heuristic_status = cublasLtMatmulAlgoGetHeuristic(
+            lt, op, la, lb, lc, lc, pref,
+            native_bias ? 1 : {_CANDIDATES}, cand, &found);
+        if (native_bias) {{
+            // Match Native's preference and first-candidate selection.
+            // Sorting this candidate set changed the rounded BF16 dot product.
+            checkCudaErrors(heuristic_status);
+            if (found > 0 && cand[0].state == CUBLAS_STATUS_SUCCESS
+                    && cand[0].workspaceSize <= wsize) {{
+                choice.algo = cand[0].algo;
+                choice.workspace = cand[0].workspaceSize;
+                choice.usable = true;
+            }}
+        }} else {{
         // A wall-clock winner changes with process timing. For the same
         // shape/weights, split-K 28 and 32 rounded logits differently. Keep
         // the cuBLASLt capability probe, then select by algorithm config.
@@ -467,7 +520,10 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
                 choice.usable = true;
             }}
         }}
-        cublasLtMatmulPreferenceDestroy(pref);
+        }}
+        checkCudaErrors(cublasLtMatmulPreferenceDestroy(pref));
+        // Commit only a completed selection; exceptions must retry the query.
+        choice.ready = true;
         // Task-isolated diagnostic: observe the already selected algorithm.
         // This runs after timing and never changes the choice or GEMM inputs.
         int algo_id = -1, split_k = -1, reduction = -1;

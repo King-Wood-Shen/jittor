@@ -98,8 +98,99 @@ def _interpolate(img, x, y, ids, mode):
     raise ValueError("unsupported interpolation mode: {}".format(mode))
 
 
+def _antialias_weights(input_size, output_size, mode, integer, dtype, align_corners):
+    import math
+    import numpy as np
+
+    scale = (
+        ((input_size - 1) / (output_size - 1) if output_size > 1 else 0.0)
+        if align_corners
+        else input_size / output_size
+    )
+    stretch = max(scale, 1.0)
+    support = (2 if mode == "bicubic" else 1) * stretch
+    width = 2 * math.ceil(support) + 1
+    indices = np.zeros((output_size, width), dtype=np.int32)
+    weights = np.zeros((output_size, width), dtype=np.float64)
+    for destination in range(output_size):
+        center = scale * (destination + 0.5)
+        start = max(0, int(center - support + 0.5))
+        stop = min(input_size, int(center + support + 0.5))
+        count = min(width, max(0, stop - start))
+        total = 0.0
+        for tap in range(count):
+            distance = abs((start + tap - center + 0.5) / stretch)
+            if mode == "bilinear":
+                value = max(0.0, 1 - distance)
+            elif distance < 1:
+                value = ((1.5 * distance - 2.5) * distance) * distance + 1
+            elif distance < 2:
+                value = ((-0.5 * distance + 2.5) * distance - 4) * distance + 2
+            else:
+                value = 0.0
+            weights[destination, tap] = value
+            total += value
+        if total:
+            weights[destination, :count] /= total
+        indices[destination] = np.minimum(start + np.arange(width), input_size - 1)
+    if not integer:
+        return indices, weights.astype(dtype), None
+    peak = weights.max()
+    bits = 0
+    while bits < 22 and int(0.5 + peak * (1 << (bits + 1))) < (1 << 15):
+        bits += 1
+    scaled = weights * (1 << bits)
+    integers = np.where(scaled < 0, np.ceil(scaled - 0.5), np.floor(scaled + 0.5)).astype(np.int32)
+    return indices, integers, bits
+
+
+def _antialias_resize(img, size, mode, align_corners):
+    """Separable AA filtering; image values and gradients stay on the input device."""
+    from jittor._core.dtypes import dtype_name
+    from jittor._core.var import device_scope_like
+
+    dtype = dtype_name(img.dtype)
+    integer = dtype == "uint8"
+    if not integer and dtype not in ("float16", "bfloat16", "float32", "float64"):
+        raise RuntimeError("antialiased resize requires a floating or uint8 image")
+    with device_scope_like(img):
+        value = img if integer or dtype in ("float32", "float64") else img.float32()
+        for axis, length in ((3, size[1]), (2, size[0])):
+            if value.shape[axis] == length:
+                continue
+            indices, weights, precision = _antialias_weights(
+                value.shape[axis],
+                length,
+                mode,
+                integer,
+                "float64" if dtype == "float64" else "float32",
+                align_corners,
+            )
+            positions = jt.array(indices).stop_grad()
+            coefficients = (
+                jt.array(weights, dtype="float64") if dtype == "float64" else jt.array(weights)
+            ).stop_grad()
+            taps = indices.shape[1]
+            shape = list(value.shape) + [taps]
+            shape[axis] = length
+            mapping = ["i0", "i1", "i2", "i3"]
+            mapping[axis] = "@e0(i%d,i4)" % axis
+            samples = (value.int32() if integer else value).reindex(
+                shape, mapping, extras=[positions]
+            )
+            weight_shape = [1, 1, 1, 1, taps]
+            weight_shape[axis] = length
+            value = (samples * coefficients.reshape(weight_shape)).sum(4)
+            if integer:
+                # Fixed-point uint8 filtering rounds and saturates each axis.
+                value = (
+                    jt.right_shift(value + (1 << (precision - 1)), precision).clamp(0, 255).uint8()
+                )
+        return value if integer else value.cast(dtype)
+
+
 # TODO: tf_mode to another function
-def resize(img, size, mode="nearest", align_corners=False, tf_mode=False):
+def resize(img, size, mode="nearest", align_corners=False, tf_mode=False, antialias=False):
     if img.dim() != 4:
         raise ValueError("Input shape must be `(N, C, H, W)`!")
     n, c, h, w = img.shape
@@ -111,6 +202,10 @@ def resize(img, size, mode="nearest", align_corners=False, tf_mode=False):
         )
     if mode not in ("nearest", "bilinear", "bicubic", "area"):
         raise ValueError("unsupported interpolation mode: {}".format(mode))
+    if antialias:
+        if mode not in ("bilinear", "bicubic") or tf_mode:
+            raise ValueError("antialias requires bilinear/bicubic resize without tf_mode")
+        return _antialias_resize(img, (H, W), mode, align_corners)
     fast = try_dispatch("nn.resize", img, (H, W), mode, align_corners, tf_mode)
     if fast is not None:
         return fast
@@ -215,14 +310,15 @@ def interpolate(
     mode="bilinear",
     align_corners=False,
     tf_mode=False,
+    antialias=False,
 ):
     if scale_factor is not None:
         size = [int(X.shape[-2] * scale_factor), int(X.shape[-1] * scale_factor)]
     if isinstance(size, int):
         size = (size, size)
-    if scale_factor is not None and scale_factor > 1:
+    if scale_factor is not None and scale_factor > 1 and not antialias:
         return jt.nn.upsample(X, size, mode, align_corners, tf_mode)
-    return jt.nn.resize(X, size, mode, align_corners, tf_mode)
+    return jt.nn.resize(X, size, mode, align_corners, tf_mode, antialias=antialias)
 
 
 __all__ = ["_bicubic", "_interpolate", "interpolate", "resize"]

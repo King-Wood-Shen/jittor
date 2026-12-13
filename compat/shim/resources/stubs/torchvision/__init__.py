@@ -7,6 +7,7 @@ models are backed by real Jittor implementations.
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 import sys, types, importlib.abc, importlib.machinery
 import functools
+from enum import Enum
 __version__ = "2.11.0"
 
 
@@ -19,8 +20,13 @@ class InterpolationMode(metaclass=_IMMeta):
 
 class _IRMMeta(type):
     def __getattr__(cls, name): return 3
-class ImageReadMode(metaclass=_IRMMeta):
-    UNCHANGED = 0; GRAY = 1; GRAY_ALPHA = 2; RGB = 3; RGB_ALPHA = 4
+class ImageReadMode(Enum):
+    UNCHANGED = 0
+    GRAY = 1
+    GRAY_ALPHA = 2
+    RGB = 3
+    RGB_ALPHA = 4
+    RGBA = RGB_ALPHA
 # Real tensor transforms (mmrotate h2rbox_v2 self-supervised branch uses
 # transforms.functional.vflip). Implemented on jittor Vars.
 import jittor as _jt
@@ -46,8 +52,105 @@ def _pil_to_tensor(pic):
     arr = _np.asarray(pic)
     if arr.ndim == 2:
         arr = arr[:, :, None]
-    t = _jt.array(arr.copy())           # HWC
+    import torch
+    t = torch.as_tensor(arr.copy())     # HWC; use the Torch factory device contract
     return t.permute(2, 0, 1)           # CHW
+
+def _decode_image(input, mode=ImageReadMode.UNCHANGED, apply_exif_orientation=False):
+    """Decode 8-bit PNG/JPEG on the host, returning a CPU uint8 CHW tensor.
+
+    Other codecs and high-bit-depth PNGs are explicitly unsupported rather than
+    silently returning a first animation frame or truncating pixel values.
+    """
+    import io
+    from PIL import Image, ImageOps
+
+    if isinstance(mode, str):
+        mode = ImageReadMode[mode.upper()]
+    if not isinstance(mode, ImageReadMode):
+        raise ValueError("mode must be an ImageReadMode or its name")
+    if isinstance(input, _jt.Var):
+        if _jittor_dtype_name(input.dtype) != "uint8":
+            raise RuntimeError("Expected a torch.uint8 tensor")
+        if input.ndim != 1 or input.numel() == 0:
+            raise RuntimeError("Expected a non empty 1-dimensional tensor")
+        if input.device.type != "cpu":
+            raise RuntimeError("Expected a CPU encoded image tensor")
+        encoded = input.numpy().tobytes()
+    else:
+        # Native decode_image delegates non-tensors to read_file(str(input)),
+        # including bytes objects; bytes are not an alternate encoded API.
+        try:
+            with open(str(input), "rb") as source:
+                encoded = source.read()
+        except OSError as error:
+            raise RuntimeError(str(error)) from error
+    if not encoded:
+        raise RuntimeError("Expected a non empty 1-dimensional tensor")
+    try:
+        with Image.open(io.BytesIO(encoded)) as image:
+            image_format = image.format
+            if image.format not in ("PNG", "JPEG"):
+                raise NotImplementedError("decode_image supports PNG and JPEG, got {}".format(image.format))
+            # The PNG IHDR bit depth is at byte 24. Pillow may expose 16-bit RGB as
+            # an 8-bit RGB image, so inspect the encoded header before conversion.
+            if getattr(image, "n_frames", 1) != 1:
+                raise NotImplementedError("Animated image decoding is not supported")
+            if image.format == "PNG" and encoded[24] == 16:
+                raise NotImplementedError("16-bit PNG decoding is not supported")
+            if image.mode == "P":
+                raise NotImplementedError("Palette PNG decoding is not supported")
+            if image.format == "JPEG" and image.mode == "CMYK":
+                raise NotImplementedError("CMYK JPEG decoding is not supported")
+            if image_format == "JPEG" and mode is ImageReadMode.GRAY:
+                # Ask libjpeg for luminance directly, rather than re-grayscaling
+                # an already rounded RGB decode. This matches native JPEG output.
+                image.draft("L", image.size)
+            if apply_exif_orientation:
+                image = ImageOps.exif_transpose(image)
+            if mode is ImageReadMode.UNCHANGED:
+                if image.mode == "1":
+                    image = image.convert("L")
+            else:
+                target_mode = {ImageReadMode.GRAY: "L", ImageReadMode.GRAY_ALPHA: "LA",
+                               ImageReadMode.RGB: "RGB", ImageReadMode.RGB_ALPHA: "RGBA"}[mode]
+                if image_format == "JPEG" and mode in (ImageReadMode.GRAY_ALPHA, ImageReadMode.RGB_ALPHA):
+                    raise RuntimeError("JPEG decoding does not support alpha output modes")
+                if (image_format == "PNG" and image.mode in ("RGB", "RGBA")
+                        and mode in (ImageReadMode.GRAY, ImageReadMode.GRAY_ALPHA)):
+                    import numpy as _np
+                    pixels = _np.asarray(image).astype(_np.uint32)
+                    # torchvision uses libpng's 0.2989/0.587 coefficients. libpng
+                    # converts these to fixed-point integers and truncates, unlike
+                    # Pillow's rounded RGB->L conversion.
+                    red = 29890 * 32768 // 100000
+                    green = 58700 * 32768 // 100000
+                    gray = ((pixels[..., 0] * red + pixels[..., 1] * green
+                             + pixels[..., 2] * (32768 - red - green)) >> 15).astype(_np.uint8)
+                    if mode is ImageReadMode.GRAY_ALPHA:
+                        alpha = (pixels[..., 3].astype(_np.uint8) if image.mode == "RGBA"
+                                 else _np.full(gray.shape, 255, dtype=_np.uint8))
+                        image = Image.fromarray(_np.stack([gray, alpha], axis=-1), mode="LA")
+                    else:
+                        image = Image.fromarray(gray, mode="L")
+                else:
+                    image = image.convert(target_mode)
+            # Reuse the existing HWC->CHW conversion. Decode is a host API even
+            # when the caller is running a CUDA model. The existing Torch
+            # factory also wraps native Vars in the independent Tensor type.
+            import torch
+            with _jt.flag_scope(use_cuda=0):
+                return torch.as_tensor(_pil_to_tensor(image), device="cpu")
+    except OSError as error:
+        # Includes Pillow's UnidentifiedImageError and truncated-image errors;
+        # preserve the native RuntimeError boundary without hiding other bugs.
+        raise RuntimeError(str(error)) from error
+
+
+def _read_image(path, mode=ImageReadMode.UNCHANGED, apply_exif_orientation=False):
+    """Read a PNG/JPEG file and decode it using the same public contract."""
+    return _decode_image(str(path), mode=mode, apply_exif_orientation=apply_exif_orientation)
+
 
 def _to_tensor(pic):
     # torchvision.transforms.functional.to_tensor semantics:
@@ -70,38 +173,43 @@ def _to_tensor(pic):
         arr = arr.transpose(2, 0, 1)
     return _jt.array(arr.copy())
 
-def _resize(img, size, interpolation="bilinear", antialias=True, **k):
-    # img: CHW (or NCHW) Var. size: int or (h,w). Route through jittor interpolate.
+def _resize(img, size, interpolation="bilinear", antialias=True, **kwargs):
+    from jittor.compat.torch.frontend import tensor_frontend
+    from jittor.compat.torch.tensor_state import compatibility_owner
+    with tensor_frontend(compatibility_owner(_jt).Var, like=img, default_placement=False):
+        return _resize_tensor(img, size, interpolation, antialias, **kwargs)
+
+
+def _resize_tensor(img, size, interpolation="bilinear", antialias=True, **kwargs):
     interp = getattr(interpolation, "value", interpolation)
     interp = str(interp).lower()
-    mode = {"bilinear": "bilinear", "bicubic": "bicubic", "nearest": "nearest",
-            "nearest_exact": "nearest", "box": "area"}.get(interp, "bilinear")
+    modes = {"bilinear": "bilinear", "bicubic": "bicubic", "nearest": "nearest",
+             "nearest_exact": "nearest", "box": "area"}
+    if interp not in modes:
+        raise ValueError("Unsupported tensor interpolation mode: " + interp)
+    mode = modes[interp]
     if isinstance(size, int):
-        # torchvision: scale shorter side to `size`, keep aspect
-        c, h, w = img.shape[-3], img.shape[-2], img.shape[-1]
-        if h <= w: nh, nw = size, int(round(size * w / h))
-        else:      nh, nw = int(round(size * h / w)), size
+        h, w = img.shape[-2:]
+        nh, nw = (size, int(size*w/h)) if h <= w else (int(size*h/w), size)
     else:
         nh, nw = int(size[0]), int(size[1])
     original_shape = tuple(img.shape)
-    if img.ndim == 3:
-        x = img.unsqueeze(0)
-    else:
-        x = img.reshape((-1, original_shape[-3], original_shape[-2], original_shape[-1]))
-    was_uint8 = "uint8" in _jittor_dtype_name(x.dtype)
-    xf = x.float32()
-    align = False if mode in ("bilinear", "bicubic") else None
-    try:
-        y = _nn.interpolate(xf, size=(nh, nw), mode=mode,
-                            align_corners=align) if align is not None \
-            else _nn.interpolate(xf, size=(nh, nw), mode=mode)
-    except Exception:
-        y = _nn.interpolate(xf, size=(nh, nw), mode="bilinear", align_corners=False)
-    if was_uint8:
+    if original_shape[-2:] == (nh, nw):
+        return img
+    x = img.unsqueeze(0) if img.ndim == 3 else img.reshape((-1,) + original_shape[-3:])
+    dtype = _jittor_dtype_name(x.dtype)
+    use_aa = bool(antialias) and mode in ("bilinear", "bicubic")
+    # Native Torchvision keeps CPU uint8 in its separable fixed-point path.
+    # CUDA uint8 is filtered in float32, then rounded and saturated once.
+    integer_cpu = dtype == "uint8" and not x.is_cuda and use_aa
+    value = x if integer_cpu or dtype in ("float32", "float64") else x.float32()
+    y = _nn.interpolate(value, size=(nh, nw), mode=mode,
+                        align_corners=False, antialias=use_aa)
+    if dtype == "uint8" and not integer_cpu:
         y = y.round().clamp(0, 255).uint8()
-    if img.ndim == 3:
-        return y.squeeze(0)
-    return y.reshape(original_shape[:-2] + (nh, nw))
+    elif dtype != "uint8":
+        y = y.cast(dtype)
+    return y.squeeze(0) if img.ndim == 3 else y.reshape(original_shape[:-2] + (nh, nw))
 
 def _normalize(img, mean, std, inplace=False, **k):
     m = _jt.array(mean).reshape((-1, 1, 1)).float32()
@@ -388,7 +496,7 @@ class _UtilsModule(types.ModuleType):
 
 
 _CONCRETE = {"InterpolationMode": InterpolationMode, "ImageReadMode": ImageReadMode,
-             "decode_image": (lambda *a, **k: None), "read_image": (lambda *a, **k: None),
+             "decode_image": _decode_image, "read_image": _read_image,
              "encode_jpeg": (lambda *a, **k: None), "decode_jpeg": (lambda *a, **k: None),
              "vflip": _vflip, "hflip": _hflip, "rot90": _rot90, "rotate": _rotate,
              "pil_to_tensor": _pil_to_tensor, "to_tensor": _to_tensor,

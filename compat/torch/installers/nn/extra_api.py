@@ -817,6 +817,18 @@ def conv2d_init(self, *args, device=None, dtype=None, **kwargs):
     self.to(device=device, dtype=target_dtype)
 
 
+def layer_norm_init(self, normalized_shape, eps=1e-5,
+                    elementwise_affine=True, bias=True, device=None, dtype=None):
+    """Construct affine parameters with Torch's explicit or default dtype."""
+    context = get_install_context(jt)
+    native_init = context.state["nn_extra_native"]["native_layer_norm_init"]
+    native_init(self, normalized_shape, eps=eps,
+                elementwise_affine=elementwise_affine, bias=bias,
+                device=device, dtype=dtype)
+    target_dtype = dtype if dtype is not None else context.target_namespace.get_default_dtype()
+    self.to(device=device, dtype=target_dtype)
+
+
 def embedding_init(self, num_embeddings, embedding_dim, padding_idx=None,
                    max_norm=None, norm_type=2.0,
                    scale_grad_by_freq=False, sparse=False,

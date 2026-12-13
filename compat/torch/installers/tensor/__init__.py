@@ -898,6 +898,27 @@ def _check_tensor_all(condition, message=None):
     return _check_condition(condition, message, RuntimeError)
 
 
+def _check_tensor_all_with(error_type, cond, message=None):
+    if not isinstance(cond, compatibility_owner(jt).Var):
+        raise TypeError(f"cond must be a tensor, but got {type(cond)}")
+    if _jittor_dtype_name(cond.dtype) != "bool":
+        raise TypeError(f"cond tensor must have dtype torch.bool, but got {cond.dtype}")
+    if bool(cond.all().item()):
+        return
+    if not issubclass(error_type, Exception) or issubclass(error_type, Warning):
+        raise AssertionError(
+            f"error_type must be a subclass of Exception but not Warning, got {error_type}")
+    if message is None:
+        text = ("Expected cond to be True, but got False. (Could this error "
+                "message be improved? If so, please report an enhancement request "
+                "to PyTorch.)")
+    else:
+        if not callable(message):
+            raise TypeError("message must be a callable")
+        text = str(message())
+    raise error_type(text)
+
+
 def _check_is_size(i, message=None, **kwargs):
     return _check(int(i) >= 0, message)
 
@@ -1006,6 +1027,7 @@ def install(ctx):
     g._check_type = _check_type
     g._check_not_implemented = _check_not_implemented
     g._check_tensor_all = _check_tensor_all
+    g._check_tensor_all_with = _check_tensor_all_with
     g._assert_async = _assert_async
 
     # torch.cat: tolerate empty tensors (skip zero-numel inputs) like torch,

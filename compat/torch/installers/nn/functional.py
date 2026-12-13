@@ -119,7 +119,7 @@ def _interpolate(input=None, size=None, scale_factor=None,
     ac = False if align_corners is None else align_corners
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
-                           align_corners=ac)
+                           align_corners=ac, antialias=antialias)
 
 
 def _cross_entropy(input, target, weight=None, size_average=None,

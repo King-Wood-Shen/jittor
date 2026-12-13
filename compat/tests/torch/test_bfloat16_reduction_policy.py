@@ -157,3 +157,32 @@ def test_raw_precision_snapshot_is_read_only_and_preserves_unset_fields():
             jt.core._reset_float32_precision(previous)
         finally:
             jt.core._reset_tensor_frontend_type(frontend)
+
+
+def test_biased_lt_default_policy_keeps_offset_views_and_cache_stable():
+    from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import lt_linear_cuda
+    a, b = _data()
+    bias = _bf16(np.linspace(-.1, .1, b.shape[1]))
+    x, weight, shift = _tensor(a), _tensor(b.T.copy()), _tensor(bias)
+    backing = _tensor(np.concatenate((np.zeros(1, np.float32), a.ravel())))
+    offset = backing[1:].reshape(a.shape)
+    offset.sync()
+    assert offset._storage_is_contiguous() and offset._storage_offset() == 1
+    assert offset.data_ptr() == backing.data_ptr() + 2
+    aligned_pointer, offset_pointer = x.data_ptr(), offset.data_ptr()
+    aligned_bytes = min(256, aligned_pointer & -aligned_pointer)
+    offset_bytes = min(256, offset_pointer & -offset_pointer)
+    assert aligned_bytes != offset_bytes, 'A/B must exercise different capped alignments'
+    reference = _bf16(a.astype(np.float64) @ b.astype(np.float64) + bias.astype(np.float64))
+    torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = True
+    outputs = []
+    for value in (x, offset, x):
+        result = lt_linear_cuda(value, weight, shift)
+        assert result is not None, 'the intended biased Lt route must execute'
+        actual = _host(result)
+        np.testing.assert_allclose(actual, reference, rtol=.02, atol=.02)
+        outputs.append(actual.copy())
+    np.testing.assert_array_equal(outputs[0], outputs[2])
+    np.testing.assert_array_equal(_host(offset), a)
+    assert offset._storage_offset() == 1
+    assert offset.data_ptr() == backing.data_ptr() + 2
