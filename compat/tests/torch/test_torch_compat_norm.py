@@ -176,6 +176,31 @@ class TestLayerNorm(Base):
             self.ac(ln(t(x)).numpy(), ref, atol=1e-4, msg=f"ln basic {dev}")
         both_devices(body)
 
+    def test_ln_constructor_dtype(self):
+        original = torch.get_default_dtype()
+        try:
+            for default in (torch.float16, torch.float32, torch.float64):
+                torch.set_default_dtype(default)
+
+                def body(dev):
+                    implicit = nn.LayerNorm(5)
+                    self.assertEqual(implicit.weight.dtype, default)
+                    self.assertEqual(implicit.bias.dtype, default)
+                    for explicit in (torch.float16, torch.float32, torch.float64):
+                        layer = nn.LayerNorm(5, dtype=explicit)
+                        for value, expected in ((layer.weight, 1), (layer.bias, 0)):
+                            self.assertEqual(value.dtype, explicit)
+                            np.testing.assert_array_equal(value.detach().cpu().numpy(),
+                                                          np.full(5, expected))
+                    scale_only = nn.LayerNorm(5, bias=False)
+                    self.assertEqual(scale_only.weight.dtype, default)
+                    self.assertEqual(len(list(scale_only.parameters())), 1)
+                    self.assertEqual(len(list(nn.LayerNorm(5, elementwise_affine=False).parameters())), 0)
+
+                both_devices(body)
+        finally:
+            torch.set_default_dtype(original)
+
     def test_ln_affine(self):
         rng = np.random.RandomState(211)
         x = rng.randn(4, 5).astype("float32")
