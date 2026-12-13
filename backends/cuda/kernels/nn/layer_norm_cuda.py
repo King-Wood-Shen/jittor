@@ -55,10 +55,11 @@ def _warp_rows_source(hidden, eps, affine):
     4. A warp per row needs no shared memory and no barrier. The double-
     precision pass for a row whose float sums overflow is kept, warp-wide.
 
-    `affine` is (args, float expression, double expression) of the scale and
-    offset of element `j`.
+    `affine` gives the arguments, then float and double scale/offset pairs
+    for element `j`. The float affine step has one rounding, including when
+    strict kernel math disables implicit multiply-add contraction.
     """
-    args, scale_f, scale_d = affine
+    args, scale_f, offset_f, scale_d, offset_d = affine
     per = -(-hidden // 32)
     return f"""
     __device__ __forceinline__ float jt_ln_allsum(float v) {{
@@ -108,13 +109,13 @@ def _warp_rows_source(hidden, eps, affine):
             }}
             double dinv = 1.0 / sqrt(jt_ln_allsum_double(dvar) / {hidden} + {eps:.17g});
             for (int j = lane; j < {hidden}; j += 32)
-                yr[j] = out0_type((static_cast<double>(xr[j]) - dmean) * dinv {scale_d});
+                yr[j] = out0_type((static_cast<double>(xr[j]) - dmean) * dinv * {scale_d} + {offset_d});
             return;
         }}
         #pragma unroll
         for (int i = 0; i < {per}; i++) {{
             int j = lane + i * 32;
-            if (j < {hidden}) yr[j] = out0_type((cache[i] - mean) * inv_std {scale_f});
+            if (j < {hidden}) yr[j] = out0_type(fmaf((cache[i] - mean) * inv_std, {scale_f}, {offset_f}));
         }}
     }}
     """
@@ -262,8 +263,7 @@ def _block_rows_source_scalar(eps_value, hidden, offset_literal, scale_literal):
                         float xv = kCache ? cache[i]
                                           : static_cast<float>(x[row * hidden + j]);
                         y[row * hidden + j] = out0_type(
-                            (xv - mean) * inv_std * {scale_literal}
-                            + {offset_literal});
+                            fmaf((xv - mean) * inv_std, {scale_literal}, {offset_literal}));
                     }}
                 }}
             }}
@@ -416,7 +416,7 @@ def _block_rows_source(eps_value, hidden):
                     float xv = kCache ? cache[i]
                                       : static_cast<float>(x[row * hidden + j]);
                     y[row * hidden + j] = out0_type(
-                        (xv - mean) * inv_std * scale + offset);
+                        fmaf((xv - mean) * inv_std, scale, offset));
                 }}
             }}
         }}
@@ -440,8 +440,8 @@ def _layer_norm_no_grad_cuda(
         scale_literal = f"{scale_value:.9e}f"
         offset_literal = f"{offset_value:.9e}f"
         if _warp_rows(x, hidden):
-            affine = ("", f"* {scale_literal} + {offset_literal}",
-                      f"* {scale_value!r} + {offset_value!r}")
+            affine = ("", scale_literal, offset_literal,
+                      repr(scale_value), repr(offset_value))
             return jt.code(
                 x.shape, x.dtype, [x],
                 cuda_src=_warp_rows_source(hidden, eps_value, affine)
@@ -467,8 +467,8 @@ def _affine_source(hidden, eps_value, warp):
     """
     if warp:
         affine = ("in1_type* weight, in2_type* bias, ",
-                  "* static_cast<float>(weight[j]) + static_cast<float>(bias[j])",
-                  "* static_cast<double>(weight[j]) + static_cast<double>(bias[j])")
+                  "static_cast<float>(weight[j])", "static_cast<float>(bias[j])",
+                  "static_cast<double>(weight[j])", "static_cast<double>(bias[j])")
         return (_warp_rows_source(hidden, eps_value, affine)
                 + _warp_rows_launch(hidden, "in0_p, in1_p, in2_p, out0_p"))
     return _block_rows_source(eps_value, hidden)
