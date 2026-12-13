@@ -69,18 +69,23 @@ def _rms_norm_contract(x, gamma, epsilon, residual=None):
 # Keep both inference entry points on this same grouping, including the
 # explicit square rounding before sequential addition. Legacy backends retain
 # the existing scalar-per-thread tree and do not compile CUDA intrinsics.
+# jt.code lifts leading function definitions, so guard the body rather than
+# putting a preprocessor directive before the declaration.
 _RMS_NORM_VEC4_HELPER = r"""
-#if !defined(IS_ROCM) && !defined(IS_COREX)
     __device__ __forceinline__ float rms_norm_square_sum4(
             float a, float b, float c, float d) {
+#if !defined(IS_ROCM) && !defined(IS_COREX)
         float sum = 0.0f;
         sum += __fmul_rn(a, a);
         sum += __fmul_rn(b, b);
         sum += __fmul_rn(c, c);
         sum += __fmul_rn(d, d);
         return sum;
-    }
+#else
+        // The guarded CUDA caller is absent on legacy backends.
+        return 0.0f;
 #endif
+    }
 """
 
 
