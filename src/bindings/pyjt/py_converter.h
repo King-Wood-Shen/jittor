@@ -130,6 +130,21 @@ DEF_IS(int64_t, T) from_py_object(PyObject* obj) {
 #endif
 
 #ifdef __APPLE__
+// Darwin's long is distinct from int64/int64_t (long long). Native flag
+// containers expose long values, so keep their Python scalar conversion
+// separate rather than relying on the Linux int64_t overload.
+DEF_IS(long, bool) is_type(PyObject* obj) {
+    return PyLong_CheckExact(obj);
+}
+
+DEF_IS(long, PyObject*) to_py_object(const T& a) {
+    return PyLong_FromLong(a);
+}
+
+DEF_IS(long, T) from_py_object(PyObject* obj) {
+    return PyLong_AsLong(obj);
+}
+
 // uint64
 DEF_IS(uint64, bool) is_type(PyObject* obj) {
     return PyLong_CheckExact(obj);
@@ -705,7 +720,7 @@ struct DataView;
 struct VarHolder;
 EXTERN_LIB PyObject* new_var_data_owner(VarHolder* vh);
 DEF_IS(DataView, PyObject*) to_py_object(T a) {
-    vector<int64_t> byte_strides;
+    vector<npy_intp> byte_strides;
     for (auto stride : a.storage_strides)
         byte_strides.push_back(stride * a.dtype.dsize());
     bool overlapping = false;
