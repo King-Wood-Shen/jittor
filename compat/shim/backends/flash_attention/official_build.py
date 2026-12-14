@@ -5,6 +5,40 @@ import pathlib
 from types import ModuleType
 from typing import List, Optional, Tuple
 
+def _official_math_config():
+    """Freeze the explicit extension profile, not the core strict-math policy."""
+    import importlib as _importlib
+    _facade = _importlib.import_module(__package__)
+    active = _facade._ACTIVE_OFFICIAL_MATH_CONFIG
+    if active is not None:
+        return active
+    profile = _facade.os.environ.get("JITTOR_FLASH_ATTN_MATH_PROFILE", "official")
+    if profile not in ("official", "torch_sdpa"):
+        raise ValueError("JITTOR_FLASH_ATTN_MATH_PROFILE must be official or torch_sdpa")
+    common, cuda = _official_flags(profile)
+    return profile, tuple(common), tuple(cuda)
+
+
+def _official_math_identity(config):
+    # Include actual flags as well as the versioned policy name. An implementation
+    # update must not import an older binary under the same profile label.
+    return repr(("flash_math_profile_v1", config))
+
+
+def _validate_official_math_backend(backend, config):
+    import importlib as _importlib
+    _facade = _importlib.import_module(__package__)
+    if config[0] == "official":
+        return
+    if (not getattr(backend, "_flashattn_jittor_official", False)
+            or getattr(backend, "_flashattn_jittor_math_builder", None) is not _facade._OFFICIAL_MATH_BUILD_MARKER
+            or getattr(backend, "_flashattn_jittor_math_config", None) != config):
+        raise RuntimeError(
+            "requested flash-attn math profile %s requires the controlled official "
+            "source builder; installed/custom backends without matching build "
+            "metadata cannot satisfy this profile" % config[0])
+
+
 def _looks_like_official_flash_attention(root: pathlib.Path) -> bool:
     return (
         (root / "csrc" / "flash_attn" / "flash_api.cpp").is_file()
@@ -29,6 +63,7 @@ def _official_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|native_forward_backward_dropout=1"
+    digest_key += "|" + _official_math_identity(_official_math_config())
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn", digest)
 
@@ -50,6 +85,7 @@ def _official_packed_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|direct_packed_forward=6"
+    digest_key += "|" + _official_math_identity(_official_math_config())
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn_packed", digest)
 
@@ -191,7 +227,12 @@ def _official_compiled_specs(root: pathlib.Path) -> set:
     return specs
 
 
-def _official_flags() -> Tuple[List[str], List[str]]:
+def _official_flags(profile=None) -> Tuple[List[str], List[str]]:
+    if profile is None:
+        _, common, cuda = _official_math_config()
+        return list(common), list(cuda)
+    if profile not in ("official", "torch_sdpa"):
+        raise ValueError("unknown official FlashAttention math profile: %s" % profile)
     common = [
         "-O3",
         "-std=c++17",
@@ -211,6 +252,11 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
     ]
+    if profile == "torch_sdpa":
+        cuda.remove("--use_fast_math")
+        # FA's template switch is intentionally distinct from nvcc --fmad=false.
+        common.append("-DUNFUSE_FMA")
+        cuda.append("-DUNFUSE_FMA")
     return common, cuda
 
 
@@ -262,6 +308,7 @@ def _load_official_flash_attention(root: pathlib.Path) -> Optional[ModuleType]:
         return None
     if not _facade._ensure_official_cutlass(root):
         return None
+    config = _official_math_config()
     build_dir = _facade._official_build_dir(root)
     sources = _facade._official_sources(root)
     sources.append(_facade._official_stub_source(build_dir, root))
@@ -293,4 +340,8 @@ def _load_official_flash_attention(root: pathlib.Path) -> Optional[ModuleType]:
         _facade._remember_error("compile official flash-attn backend failed: %s" % exc)
         return None
     packed = _facade._load_official_packed_flash_attention(root, low)
-    return _facade._make_official_backend(low, root, packed)
+    backend = _facade._make_official_backend(low, root, packed)
+    backend._flashattn_jittor_math_builder = _facade._OFFICIAL_MATH_BUILD_MARKER
+    backend._flashattn_jittor_math_config = config
+    backend._flashattn_jittor_math_profile = config[0]
+    return backend

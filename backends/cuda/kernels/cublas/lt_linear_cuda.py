@@ -632,6 +632,12 @@ def lt_linear_wgrad_cuda(x, grad, fold_bias=True):
     rows = _rows_of(x)
     if not fold_bias:
         return lt_linear_gemm_cuda("dw", x, grad, rows, cin, cout)
+    if rows == 1:
+        # K=1 BGRADB can leave db unwritten on older cuBLASLt releases even
+        # when matmul reports success (fixed in CUDA 12.3 Update 1). There is
+        # no reduction for one row: db is exactly its upstream gradient.
+        dw = lt_linear_gemm_cuda("dw", x, grad, rows, cin, cout)
+        return dw, grad.reshape((cout,))
     dtype = _jittor_dtype_name(x.dtype)
     return jt.code([(cout, cin), (cout,)], [dtype, dtype], [x, grad], cuda_header=_WGRAD_HEADER,
                    cuda_src=_gemm_source("dw", rows, cin, cout, dtype, True))
@@ -771,5 +777,156 @@ def lt_linear_cuda(x, weight, bias):
                    cuda_header=_HEADER, cuda_src=_source(rows, cin, cout, dtype))
 
 
+_VENDOR_WORKSPACE = 1 << 20
+
+
+def _vendor_reduction_policy(value):
+    """Normalize Torch's reduced-reduction/split-K choices, without global state."""
+    if type(value) is bool:
+        reduced, split_k = value, True
+    elif type(value) in (tuple, list) and len(value) in (1, 2):
+        if any(type(item) is not bool for item in value):
+            raise TypeError("linear reduction policy entries must be bool")
+        reduced, split_k = value[0], value[1] if len(value) == 2 else True
+    else:
+        raise TypeError("linear reduction policy must be bool or one/two bool entries")
+    if reduced and not split_k:
+        raise ValueError("reduced precision reduction requires split-K to be allowed")
+    return "allow" if reduced else "compute" if split_k else "none"
+
+
+@functools.lru_cache(maxsize=256)
+def _vendor_source(rows, cin, cout, policy):
+    """BF16 bias epilogue with one vendor heuristic; policy is part of the JIT key."""
+    masks = {
+        "allow": "",
+        "compute": "CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE | CUBLASLT_REDUCTION_SCHEME_NONE",
+        "none": "CUBLASLT_REDUCTION_SCHEME_NONE",
+    }
+    mask = masks[policy]
+    reduction = (f"""
+        uint32_t mask = {mask};
+        CHECK(cublasLtMatmulPreferenceSetAttribute(preference,
+            CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK, &mask, sizeof(mask)) == CUBLAS_STATUS_SUCCESS);
+""" if mask else "")
+    return f"""
+    // Explicit policy {policy}; the native default's algorithm selection is separate.
+    const int rows = {rows}, cin = {cin}, cout = {cout};
+    const float alpha = 1.0f, beta = 0.0f;
+    cublasLtHandle_t handle = jt_lt_handle();
+    CHECK(handle != nullptr);
+    static cublasLtMatmulDesc_t operation = nullptr;
+    static cublasLtMatrixLayout_t a = nullptr, b = nullptr, c = nullptr;
+    static cublasLtMatmulAlgo_t algorithm;
+    static size_t workspace_bytes = 0;
+    static bool ready = false;
+    if (!ready) {{
+        CHECK(cublasLtMatmulDescCreate(&operation, CUBLAS_COMPUTE_32F, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS);
+        cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
+        CHECK(cublasLtMatmulDescSetAttribute(operation, CUBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof(ta)) == CUBLAS_STATUS_SUCCESS);
+        CHECK(cublasLtMatmulDescSetAttribute(operation, CUBLASLT_MATMUL_DESC_TRANSB, &tb, sizeof(tb)) == CUBLAS_STATUS_SUCCESS);
+        cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_BIAS;
+        CHECK(cublasLtMatmulDescSetAttribute(operation, CUBLASLT_MATMUL_DESC_EPILOGUE, &epilogue, sizeof(epilogue)) == CUBLAS_STATUS_SUCCESS);
+        CHECK(cublasLtMatrixLayoutCreate(&a, CUDA_R_16BF, cin, cout, cin) == CUBLAS_STATUS_SUCCESS);
+        CHECK(cublasLtMatrixLayoutCreate(&b, CUDA_R_16BF, cin, rows, cin) == CUBLAS_STATUS_SUCCESS);
+        CHECK(cublasLtMatrixLayoutCreate(&c, CUDA_R_16BF, cout, rows, cout) == CUBLAS_STATUS_SUCCESS);
+        void* bias_pointer = (void*)in2_p;
+        CHECK(cublasLtMatmulDescSetAttribute(operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias_pointer, sizeof(bias_pointer)) == CUBLAS_STATUS_SUCCESS);
+        JtLtWorkspace probe({_VENDOR_WORKSPACE});
+        size_t budget = probe.ptr ? size_t({_VENDOR_WORKSPACE}) : 0;
+        cublasLtMatmulPreference_t preference = nullptr;
+        CHECK(cublasLtMatmulPreferenceCreate(&preference) == CUBLAS_STATUS_SUCCESS);
+        CHECK(cublasLtMatmulPreferenceSetAttribute(preference, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+            &budget, sizeof(budget)) == CUBLAS_STATUS_SUCCESS);
+        {reduction}
+        cublasLtMatmulHeuristicResult_t candidate;
+        int found = 0;
+        cublasStatus_t status = cublasLtMatmulAlgoGetHeuristic(handle, operation,
+            a, b, c, c, preference, 1, &candidate, &found);
+        CHECK(cublasLtMatmulPreferenceDestroy(preference) == CUBLAS_STATUS_SUCCESS);
+        CHECK(status == CUBLAS_STATUS_SUCCESS && found == 1)
+            << "BF16 vendor linear has no usable cuBLASLt heuristic";
+        CHECK(candidate.state == CUBLAS_STATUS_SUCCESS && candidate.workspaceSize <= budget);
+        algorithm = candidate.algo;
+        workspace_bytes = candidate.workspaceSize;
+        ready = true;
+    }}
+    void* bias_pointer = (void*)in2_p;
+    CHECK(cublasLtMatmulDescSetAttribute(operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+        &bias_pointer, sizeof(bias_pointer)) == CUBLAS_STATUS_SUCCESS);
+    JtLtWorkspace workspace(workspace_bytes);
+    CHECK(workspace_bytes == 0 || workspace.ptr != nullptr);
+    CHECK(cublasLtMatmul(handle, operation, &alpha, in1_p, a, in0_p, b,
+        &beta, out0_p, c, out0_p, c, &algorithm, workspace.ptr,
+        workspace_bytes, cudaStreamPerThread) == CUBLAS_STATUS_SUCCESS)
+        << "BF16 vendor linear cuBLASLt execution failed";
+    CHECK(cudaGetLastError() == cudaSuccess);
+"""
+
+
+def _vendor_forward(x, weight, bias, policy):
+    rows, cin, cout = _rows_of(x), int(weight.shape[1]), int(weight.shape[0])
+    shape = tuple(x.shape[:-1]) + (cout,)
+    return jt.code(shape, "bfloat16", [x, weight, bias], cuda_header=_HEADER,
+                   cuda_src=_vendor_source(rows, cin, cout, policy))
+
+
+class _LtVendorLinear(jt.Function):
+    """Same vendor forward during checkpoint capture and grad-enabled recomputation."""
+
+    def __init__(self, policy):
+        self.policy = policy
+
+    def execute(self, x, weight, bias):
+        self.x, self.weight, self.has_bias = x, weight, True
+        self.wants_dx = not x.is_stop_grad()
+        self.rows, self.cout, self.cin = _rows_of(x), int(weight.shape[0]), int(weight.shape[1])
+        return _vendor_forward(x, weight, bias, self.policy)
+
+    def grad(self, grad):
+        # Autocast's operand casts live outside this Function, so their native
+        # backwards restore original FP32 parameter dtypes when appropriate.
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            if grad is not None:
+                grad = grad.cast(self.x.dtype)
+            return _LtLinearProduct.grad(self, grad)
+
+
+def lt_linear_vendor_cuda(x, weight, bias, reduction_policy=True):
+    """Optional CUDA BF16 bias policy; None leaves the caller's native path intact.
+
+    Owns forward and complete first derivatives. Backward reuses the native
+    GEMM/column-sum implementations, rather than replacing forward values with
+    a straight-through expression. Native ``linear`` never enables this policy.
+    """
+    if not _CUDA_BUILD or not jt.flags.use_cuda or bias is None:
+        return None
+    if not all(isinstance(value, jt.Var) for value in (x, weight, bias)):
+        return None
+    if not _on_the_device(x, weight, bias):
+        return None
+    if compute_dtype_name(x, weight) != "bfloat16":
+        return None
+    if any(_jittor_dtype_name(value.dtype) not in ("float16", "bfloat16", "float32")
+           for value in (x, weight, bias)):
+        return None
+    if len(x.shape) < 2 or len(weight.shape) != 2 or len(bias.shape) != 1:
+        return None
+    cin, cout = int(weight.shape[1]), int(weight.shape[0])
+    if int(x.shape[-1]) != cin or int(bias.shape[0]) != cout:
+        return None
+    # The CUDA addmm Lt interface declines singleton/empty matrix dimensions.
+    if min(cin, cout) <= 1 or _rows_of(x) == 0:
+        return None
+    if any(not value._storage_is_contiguous() for value in (x, weight, bias)):
+        return None
+    policy = _vendor_reduction_policy(reduction_policy)
+    with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+        x, weight, bias = (value.cast("bfloat16") for value in (x, weight, bias))
+        if _output_requires_grad(x, weight, bias):
+            return _LtVendorLinear(policy)(x, weight, bias)
+        return _vendor_forward(x, weight, bias, policy)
+
+
 __all__ = ["lt_linear_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
-           "compute_dtype_name"]
+           "lt_linear_vendor_cuda", "compute_dtype_name"]

@@ -157,6 +157,157 @@ class _Strided(nn.Module):
 @_test_preserve_policy(jt, 'keep_graph', 'auto_graph_replay')
 class TestGraphReplay(unittest.TestCase):
 
+    def test_host_policy_guard_recaptures_only_the_dependent_graph(self):
+        from jittor._runtime.graph_replay import guard
+        policy = {"scale": 2.0}
+        read = lambda: (policy["scale"],)
+
+        class Guarded(nn.Module):
+            def execute(self, value):
+                guard(read)
+                return value * policy["scale"] + 1
+
+        run = jt.graph_replay(Guarded())
+        other = jt.graph_replay(_Stack())
+        # Exact binary arithmetic makes this a host-policy test, independent
+        # of fused multiply/add rounding on the execution backend.
+        values = (np.arange(16).reshape(2, 8).astype("float32") - 8) / 8
+        x = jt.array(values)
+        for _ in range(6):
+            np.testing.assert_array_equal(run(x).numpy(), values * 2 + 1)
+        previous = run._capture
+        self.assertIsNotNone(previous)
+        self.assertTrue(previous.guards)
+        other(x).numpy()
+        unrelated = other._capture
+        captures = run.stats["captured"]
+        for scale in (3.0, 2.0):
+            policy["scale"] = scale
+            self.assertIn("host policy", run._stale(run._capture, (x,), {}))
+            self.assertIs(other._capture, unrelated)
+            for _ in range(2):
+                np.testing.assert_array_equal(run(x).numpy(), values * scale + 1)
+            self.assertGreater(run.stats["captured"], captures)
+            captures = run.stats["captured"]
+        self.assertIsNot(run._capture, previous)
+        self.assertIsNone(run.refused)
+
+    def test_warm_nested_replay_retains_input_dependencies(self):
+        class Inner(nn.Module):
+            def execute(self, value):
+                return value * 2
+
+        inner = jt.graph_replay(Inner())
+        values = (np.arange(16).reshape(2, 8).astype("float32") - 8) / 8
+        x = jt.array(values)
+        for _ in range(4):
+            np.testing.assert_array_equal(inner(x).numpy(), values * 2)
+
+        class Outer(nn.Module):
+            def execute(self, value):
+                return inner(value) + 1
+
+        outer = jt.graph_replay(Outer())
+        for offset in (0, 1, -1, 2):
+            current = values + offset
+            np.testing.assert_array_equal(outer(jt.array(current)).numpy(), current * 2 + 1)
+        self.assertIsNotNone(outer._capture)
+        self.assertIsNone(outer.refused)
+
+    def test_nested_replay_propagates_a_warm_inner_host_guard(self):
+        from jittor._runtime.graph_replay import guard
+        policy = {"scale": 2.0}
+        read = lambda: policy["scale"]
+
+        class Inner(nn.Module):
+            def execute(self, value):
+                guard(read)
+                return value * policy["scale"]
+
+        inner = jt.graph_replay(Inner())
+        values = (np.arange(16).reshape(2, 8).astype("float32") - 8) / 8
+        x = jt.array(values)
+        for _ in range(4):
+            inner(x).numpy()
+
+        class Outer(nn.Module):
+            def execute(self, value):
+                return inner(value) + 1
+
+        outer = jt.graph_replay(Outer())
+        np.testing.assert_array_equal(outer(x).numpy(), values * 2 + 1)
+        self.assertTrue(any(reader is read for reader, _ in outer._capture.guards))
+        previous = outer._capture
+        policy["scale"] = 3.0
+        self.assertIn("host policy", outer._stale(previous, (x,), {}))
+        np.testing.assert_array_equal(outer(x).numpy(), values * 3 + 1)
+        self.assertIsNot(outer._capture, previous)
+        self.assertIsNone(outer.refused)
+
+    def test_host_guard_context_cleans_up_nested_exception_and_thread_state(self):
+        import threading
+        from jittor._runtime.graph_replay import _capture_guards, guard
+        read = lambda: (True, (2, "policy"))
+        isolated = []
+
+        def worker():
+            with _capture_guards() as guards:
+                guard(lambda: "worker")
+                isolated.extend(guards)
+
+        with _capture_guards() as outer:
+            guard(read)
+            with self.assertRaisesRegex(RuntimeError, "inner capture failed"):
+                with _capture_guards() as inner:
+                    guard(read)
+                    raise RuntimeError("inner capture failed")
+            self.assertEqual(len(inner), 1)
+            self.assertEqual(len(outer), 2)
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            self.assertEqual(len(outer), 2)
+            guard(read)
+            self.assertEqual(len(outer), 3)
+        self.assertEqual(len(isolated), 1)
+        self.assertEqual(isolated[0][1], "worker")
+        # No active collector: this reader must not even be evaluated.
+        guard(lambda: self.fail("guard state escaped its capture"))
+
+    def test_host_guard_rejects_mutable_alias_and_propagates_reader_error(self):
+        from jittor._runtime.graph_replay import _capture_guards, guard
+
+        def broken():
+            raise ValueError("policy reader failed")
+
+        with _capture_guards() as guards:
+            with self.assertRaisesRegex(TypeError, "immutable"):
+                guard(lambda: (True, []))
+            with self.assertRaisesRegex(ValueError, "policy reader failed"):
+                guard(broken)
+            self.assertEqual(guards, [])
+            guard(lambda: frozenset((1, 2)))
+        self.assertEqual(len(guards), 1)
+        guard(broken)  # Outside capture is a no-op, including after failures.
+
+    def test_measurement_fallback_does_not_swallow_a_host_guard_error(self):
+        from unittest.mock import patch
+        from jittor._runtime import graph_replay as runtime
+
+        def broken():
+            raise ValueError("measured policy reader failed")
+
+        run = GraphReplay(self.model, measure=True)
+        run._capture = object()
+        try:
+            with patch.object(run, "_stale", side_effect=lambda *a: runtime._read_guard(broken)):
+                with self.assertRaisesRegex(ValueError, "measured policy reader failed"):
+                    run._measure((self.feed[0],), {})
+            self.assertEqual(getattr(runtime._capture_state, "guard_failures", ()), ())
+        finally:
+            # This sentinel was not an actual retained graph.
+            run._capture = None
+
     def test_nested_device_capture_uses_eager_without_advancing_policy(self):
         from unittest.mock import patch
         from jittor._runtime.graph_replay import auto_replay_for

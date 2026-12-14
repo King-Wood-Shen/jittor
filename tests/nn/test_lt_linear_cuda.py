@@ -325,6 +325,26 @@ class TestLtLinearTraining(unittest.TestCase):
                 with self.subTest(dtype=dtype, shape=shape):
                     self._check(shape, cin, cout, dtype, tol)
 
+    def test_single_row_wgrad_returns_the_complete_nonuniform_bias_gradient(self):
+        # Exact representable operands separate every bias column. K=1
+        # BGRADB on affected libraries can report success without writing db.
+        xn = ((np.arange(128) % 7 - 3) / 8).astype("float32")
+        gn = ((np.arange(64) % 5 - 2) / 8).astype("float32")
+        want_dw = gn[:, None] * xn[None, :]
+        with jt.no_grad(), jt.flag_scope(use_cuda=1, amp_reg=jt.amp_flags.disabled):
+            for dtype in ("float32", "float16", "bfloat16"):
+                for shape in ((1, 128), (1, 1, 128)):
+                    with self.subTest(dtype=dtype, shape=shape):
+                        x = jt.array(xn.reshape(shape)).cast(dtype)
+                        g = jt.array(gn.reshape(shape[:-1] + (64,))).cast(dtype)
+                        for _ in range(2):
+                            dw, db = _lt.lt_linear_wgrad_cuda(x, g)
+                            jt.submit_pending(dw, db, device_sync=True)
+                            self.assertEqual(str(db.dtype), dtype)
+                            self.assertEqual(tuple(db.shape), (64,))
+                            np.testing.assert_array_equal(db.float32().numpy(), gn)
+                            np.testing.assert_array_equal(dw.float32().numpy(), want_dw)
+
     def test_without_a_bias(self):
         for dtype, tol in (("float32", 1e-4), ("float16", 2e-2)):
             with self.subTest(dtype=dtype):

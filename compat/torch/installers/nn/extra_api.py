@@ -752,13 +752,35 @@ def _adaptive_max_pool2d(input, output_size, return_indices=False):
     return (out, None) if return_indices else out
 
 
+def _linear_policy_snapshot(namespace):
+    value = namespace.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+    return tuple(value) if type(value) in (tuple, list) else value
+
+
 def _linear(input, weight, bias=None):
     _context = get_install_context(jt)
     _jt_linear = _context.state["nn_extra_native"]['_jt_linear']
     if hasattr(weight, "ndim") and weight.ndim == 1:
         out = (input * weight).sum(-1)
         return out if bias is None else out + bias
+    # The frontend chooses a precision policy; the shared backend owns the
+    # GEMM and its differentiable implementation. Native nn.linear keeps its
+    # own default policy, including when both namespaces coexist.
+    from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import lt_linear_vendor_cuda
+    from jittor._runtime.graph_replay import guard as graph_guard
+    from jittor._runtime.step_capture import guard as step_guard
+    read_policy = _context.state["nn_extra_native"]["linear_reduction_read"]
+    graph_guard(read_policy)
+    step_guard(read_policy)
+    output = lt_linear_vendor_cuda(input, weight, bias, reduction_policy=read_policy())
+    if output is not None:
+        return output
     return _jt_linear(input, weight, bias)
+
+
+def linear_execute(self, input):
+    context = get_install_context(jt)
+    return context.target_namespace.nn.functional.linear(input, self.weight, self.bias)
 
 
 def _upsample_bilinear(input, size=None, scale_factor=None):

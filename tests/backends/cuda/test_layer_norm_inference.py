@@ -72,6 +72,41 @@ class TestLayerNormInference(unittest.TestCase):
             for tensor_affine in (True, False):
                 self._check(rows, hidden, "float32", tensor_affine)
 
+    def test_block_reduction_handles_partial_vectors_and_empty_threads(self):
+        # Widths below a warp and off the vector boundary exercise empty
+        # Welford states; wide rows cover multiple four-value updates/thread.
+        # The oracle is independently evaluated in float64 by _check.
+        for hidden in (3, 17, 769, 3072, 4096):
+            for dtype in ("float16", "float32"):
+                with self.subTest(hidden=hidden, dtype=dtype):
+                    self._check(15, hidden, dtype, tensor_affine=True)
+
+    def test_affine_cancellation_keeps_one_float32_rounding(self):
+        # These rows have mean zero and variance 1/2. Near cancellation,
+        # rounding the product before adding the bias loses a representable
+        # half value. A float64 oracle evaluates the affine operation on
+        # the public float32 normalizer, then rounds once to float32.
+        for rows, hidden in ((2, 3072), (1024, 4)):
+            values = np.tile(np.array([-1, 0, 1, 0], dtype="float32"),
+                             (rows, hidden // 4))
+            for dtype in ("float16", "float32"):
+                with self.subTest(rows=rows, hidden=hidden, dtype=dtype):
+                    x = jt.array(values).cast(dtype)
+                    weight = jt.full((hidden,), 1.001953125, dtype=dtype)
+                    bias = jt.full((hidden,), -1.3359375, dtype=dtype)
+                    with jt.no_grad():
+                        normalized = jt.nn.layer_norm(
+                            x.float32(), (hidden,), eps=0.0625).numpy()
+                        got = jt.nn.layer_norm(
+                            x, (hidden,), weight, bias, 0.0625).numpy()
+                    want = (normalized.astype("float64") * 1.001953125 - 1.3359375)
+                    want = want.astype("float32").astype(dtype)
+                    separate = (normalized * np.float32(1.001953125)
+                                - np.float32(1.3359375)).astype(dtype)
+                    self.assertTrue(np.any(want != separate),
+                                    "fixture must expose the affine rounding boundary")
+                    np.testing.assert_array_equal(got, want)
+
     def test_a_row_whose_float_sums_overflow(self):
         for rows, hidden in ((2048, 320), (128, 768)):
             for tensor_affine in (True, False):
