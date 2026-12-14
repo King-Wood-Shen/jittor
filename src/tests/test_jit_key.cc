@@ -33,6 +33,16 @@ JIT_TEST(jit_key) {
     ASSERTop(keys,==,k2);
     jk.clear();jk << 0x0;
     ASSERT(jk.to_string()=="0");
+    // Platform-native long spellings must select the same exact formatter.
+    // Darwin size_t is unsigned long, not the uint64_t overload's type.
+    jk.clear(); jk << static_cast<long>(-17);
+    ASSERT(jk.to_string()=="-11");
+    jk.clear(); jk << static_cast<size_t>(0x1234);
+    ASSERT(jk.to_string()=="1234");
+    if (sizeof(size_t) >= 8) {
+        jk.clear(); jk << static_cast<size_t>(0x123456789abULL);
+        ASSERT(jk.to_string()=="123456789ab");
+    }
     for (int i=1; i<63; i++) {
         jk.clear();
         jk << ((1ll << i)-1);

@@ -700,6 +700,8 @@ include docs/results/2026-11-17-fused-adamw-fa124-mixed-dtype-cuda.md
 include docs/results/2026-11-17-swift-loss-scale-qwen2-bounded-cuda.md
 include docs/results/2026-12-09-single-worker-dataloader-grad.en.md
 include docs/results/2026-12-09-single-worker-dataloader-grad.md
+include docs/results/2026-12-14-macos-native-integer-bindings.en.md
+include docs/results/2026-12-14-macos-native-integer-bindings.md
 include docs/results/index.en.md
 include docs/results/index.md
 include docs/tutorials/index.en.md

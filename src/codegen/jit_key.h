@@ -371,6 +371,18 @@ inline JK& operator<<(JK& jk, uint64 c) {
     return jk << JK::hex(c);
 }
 
+#ifdef __APPLE__
+// Darwin uses unsigned long for size_t, distinct from uint64_t. Forward
+// these native-width spellings to the existing exact integer formatter.
+inline JK& operator<<(JK& jk, long c) {
+    return jk << (int64)c;
+}
+
+inline JK& operator<<(JK& jk, unsigned long c) {
+    return jk << (uint64)c;
+}
+#endif
+
 #ifdef __GNUC__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstrict-aliasing"
