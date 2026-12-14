@@ -15,7 +15,8 @@ _NATIVE_NAMES = (
     "acos", "acosh", "arccos", "arccosh", "arcsin", "arcsinh", "arctan",
     "arctan2", "arctanh", "asin", "asinh", "atan", "atan2", "atanh",
     "atleast_1d", "atleast_2d", "atleast_3d", "baddbmm", "bitwise_and",
-    "bitwise_not", "bitwise_or", "bitwise_xor", "block_diag", "bmm",
+    "bitwise_left_shift", "bitwise_not", "bitwise_or", "bitwise_right_shift",
+    "bitwise_xor", "block_diag", "bmm",
     "cartesian_prod", "ceil", "chunk", "cos", "cosh", "cross", "ctc_loss",
     "cummax", "cummin", "deg2rad", "detach", "diag", "digamma",
     "einsum", "erf", "erfinv", "exp", "expm1", "flatten", "flip",
@@ -30,6 +31,13 @@ _NATIVE_NAMES = (
     "sqrt", "squeeze", "sub", "subtract", "t", "tan", "tanh", "transpose",
     "unbind", "unique", "unique_consecutive", "unsqueeze",
 )
+
+# Torch spells the existing native shift operators differently. Keep the
+# public operation identity here, with backend lookup explicit at installation.
+_NATIVE_ALIASES = {
+    "bitwise_left_shift": "left_shift",
+    "bitwise_right_shift": "right_shift",
+}
 
 _NATIVE_MODULE_NAMES = {
     "fft": ("fft", "ifft", "fft2", "ifft2", "fftn", "ifftn", "rfft", "irfft",
@@ -118,7 +126,7 @@ def install(context):
     for name in _NATIVE_NAMES:
         if name in vars(target):
             continue
-        implementation = getattr(context.native_backend, name, None)
+        implementation = getattr(context.native_backend, _NATIVE_ALIASES.get(name, name), None)
         if callable(implementation):
             delegates[name] = implementation
             api = _OPERATIONS[name]
