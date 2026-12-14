@@ -27,7 +27,7 @@ Measured on Apple ARM64, Python 3.11.18, NumPy 1.26.4, Apple clang 21 and isolat
 | Public Torch shim | Namespace owned by Jittor, actual CPU tensor correct, fallback=0 |
 | Original MS-Swift nodes | `test_custom_dataset` and `test_tool_message_join`: setup/call/teardown passed, zero skips and fallback=0 |
 | Full structure gate | 1545 passed, 16 failed, 23 skipped; gate failed |
-| Native CPU core | 91 passed, 7 failed, 44 skipped, 1 xfailed; all 7 failures are Apple clang rejecting extension `-fopenmp`; Torch core still running, no pass claimed |
+| Native CPU core | 91 passed, 7 failed, 44 skipped, 1 xfailed; all 7 failures are Apple clang rejecting extension `-fopenmp`; Torch core225passed/6failed/3skipped, all stopping at the same -fopenmp compilation error; combined316passed/13failed/47skipped/1xfailed, full core failed |
 
 Both downstream cases use genuine installed Swift 4.5.2. All 532 installed file hashes
 match pinned ff512877 before and after execution. Exact public dataset / processor

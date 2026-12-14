@@ -25,7 +25,7 @@ Apple ARM64、Python 3.11.18、NumPy 1.26.4、Apple clang 21、独立 libomp 环
 | 公共 Torch shim | 命名空间所有者为 Jittor，实际 CPU tensor 正确，fallback=0 |
 | MS-Swift 原例 | `test_custom_dataset` 与 `test_tool_message_join` 各 setup/call/teardown 通过，零跳过、fallback=0 |
 | 完整结构门禁 | 1545 通过、16 失败、23 跳过，未通过 |
-| core Native CPU | 91 通过、7 失败、44 跳过、1 xfailed；7 个失败均为 Apple clang 拒绝扩展的 `-fopenmp`；Torch core 尚在执行，不计通过 |
+| core Native CPU | 91 通过、7 失败、44 跳过、1 xfailed；7 个失败均为 Apple clang 拒绝扩展的 `-fopenmp`；Torch core 为225通过／6失败／3跳过；均停在相同 `-fopenmp` 编译错误；合计316通过／13失败／47跳过／1 xfailed，完整 core 未通过 |
 
 两条下游原例使用真实安装的 Swift 4.5.2，532 个文件的 SHA 与固定 ff512877 在执行前后
 均相同；复用精确公开数据/processor，不下载模型权重。第一条保留 5749 行及字段顺序断言，
