@@ -17,6 +17,7 @@ The latest [CUDA BF16 two-step training validation](2026-12-12-cuda-bf16-two-ste
 ```{toctree}
 :maxdepth: 1
 
+2026-12-16-cuda-python-scalar-division.en
 2026-12-12-cuda-bf16-two-step-training.en
 2026-11-17-swift-loss-scale-qwen2-bounded-cuda.en
 2026-11-17-fused-adamw-fa124-mixed-dtype-cuda.en

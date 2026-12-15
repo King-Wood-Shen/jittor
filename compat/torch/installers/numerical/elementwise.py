@@ -286,6 +286,11 @@ def div(input, other, *, rounding_mode=None, out=None):
             "div expected rounding_mode to be one of None, 'trunc', or 'floor' "
             "but found %r" % (rounding_mode,))
     if rounding_mode is None:
+        from ..tensor.method_api import _NativeVar, _cuda_python_scalar_true_division
+        if isinstance(input, _NativeVar):
+            result = _cuda_python_scalar_true_division(input, other)
+            if result is not None:
+                return result
         return _native_div(input, other)
     floored = jt.floor_divide(input, other)
     if rounding_mode == "floor":

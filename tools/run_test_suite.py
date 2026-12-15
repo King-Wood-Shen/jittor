@@ -45,7 +45,9 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(REPO_ROOT / "tests"))
-from _helpers.child_process import PYTHON, run_python_child, source_python_dir  # noqa: E402
+from _helpers.child_process import (  # noqa: E402
+    PYTHON, child_env, run_python_child, source_python_dir,
+)
 from _helpers.gate_scope import (  # noqa: E402
     native_arguments,
     torch_arguments,
@@ -165,6 +167,12 @@ def _session_environment(session, serial_compile=False, backend="cpu"):
         environment["JITTOR_TEST_DEVICES"] = "cpu"
         environment.pop("JITTOR_TEST_REQUIRE_CUDA", None)
         environment.pop("JITTOR_TEST_ACCELERATOR_MIN_EXECUTED", None)
+    if session == "native":
+        # Runtime/project roots also request composition, even with SHIM=0.
+        # Apply the shared child isolation policy before native startup and
+        # discard its owned deployed shim path, rather than unloading modules.
+        environment = child_env(
+            environment, inherit=False, without_torch_mode=True)
     environment["REAL_TORCH_SITE"] = ""
     environment["JITTOR_TORCH_SHIM"] = "1" if session == "torch" else "0"
     # Keep the standalone runner fail-closed like both nox gate sessions.  A
