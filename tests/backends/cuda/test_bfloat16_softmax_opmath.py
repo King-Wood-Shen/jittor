@@ -132,3 +132,29 @@ def test_short_rows_do_not_swallow_nan_or_positive_infinity(dtype, log, zero_all
         assert np.isnan(actual[:2]).all()
         assert np.isfinite(actual[2]).all()
     assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize('length', (1, 7, 31, 32, 33, 128, 257, 1024, 1025, 2048, 2049))
+@pytest.mark.parametrize('log', (False, True))
+def test_bfloat16_dense_cotangent_gradient_uses_fp32_opmath(length, log):
+    jt, softmax = _runtime()
+    initial = jt.core.backend_fallback_count()
+    # Dense signed dy with a nonzero row sum distinguishes the BF16 product
+    # temporary from the FP32 reduction/subtraction. dy is BF16-representable.
+    seed = _bf16(np.random.RandomState(1763 + length).normal(0, 3, (4, length))
+                 + np.arange(4, dtype=np.float32)[:, None] * .375)
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        x = jt.array(_input(length)).bfloat16().start_grad()
+        output = softmax(x, log=log)
+        stored = _observe(output).astype(np.float64)
+        dy = seed.astype(np.float64)
+        if log:
+            reference = dy - np.exp(stored) * dy.sum(-1, keepdims=True)
+        else:
+            # Native forms a BF16 grad * output temporary before reduction.
+            product = _bf16(stored * dy).astype(np.float64)
+            reference = product - stored * product.sum(-1, keepdims=True)
+        gradient = jt.grad((output.float32() * jt.array(seed)).sum(), x)
+        np.testing.assert_allclose(_observe(gradient), _bf16(reference),
+                                   rtol=1.6e-2, atol=1e-4)
+    assert jt.core.backend_fallback_count() == initial
