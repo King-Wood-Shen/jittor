@@ -39,6 +39,31 @@ class TestWhereOpCub(TestWhereOpCuda):
     def setUp(self):
         self.where = jt.compile_extern.cub_ops.cub_where
 
+    def test_image_mask_preserves_order_and_index_width(self):
+        import numpy as np
+        from jittor._runtime.dispatch import dispatch_context
+
+        image_mask = np.zeros((1, 1320), dtype=np.bool_)
+        image_mask[:, 30:1310] = True
+        for mask in (image_mask, np.zeros_like(image_mask),
+                     np.ones_like(image_mask), np.eye(3, 5, dtype=np.bool_)):
+            for dtype in ("int32", "int64"):
+                with self.subTest(shape=mask.shape, count=int(mask.sum()), dtype=dtype):
+                    outputs = self.where(jt.array(mask), dtype)
+                    for actual, expected in zip(outputs, np.where(mask)):
+                        actual.sync()
+                        self.assertEqual(dispatch_context(actual).backend, "cuda")
+                        self.assertEqual(str(actual.dtype), dtype)
+                        np.testing.assert_array_equal(actual.clone().numpy(), expected)
+
+    def test_numeric_nonzero_flags_include_nan(self):
+        import numpy as np
+
+        values = np.array([[0.0, -0.0, -2.0], [np.nan, np.inf, 0.0]], dtype=np.float32)
+        outputs = self.where(jt.array(values), "int64")
+        for actual, expected in zip(outputs, np.where(values)):
+            np.testing.assert_array_equal(actual.clone().numpy(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
