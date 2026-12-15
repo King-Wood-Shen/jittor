@@ -350,6 +350,17 @@ def _constructor_adapter(name, orig, _accepts_dtype, *args, **kwargs):
     # map it onto the next positional slot (only full/full_like ever get it).
     if "fill_value" in kwargs:
         args = tuple(args) + (kwargs.pop("fill_value"),)
+    # Torch arange infers from scalar *types*, unlike native Jittor's
+    # integer index default. None means infer too, not the generic float
+    # factory default below. Inspect Var metadata without reading its value.
+    if name == "arange" and kwargs.get("dtype") is None:
+        bounds = args + tuple(kwargs[k] for k in ("start", "end", "step") if k in kwargs)
+        floating = any(
+            isinstance(v, (float, np.floating)) or
+            (isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) in
+             ("float16", "bfloat16", "float32", "float64"))
+            for v in bounds)
+        kwargs["dtype"] = _dtype_to_str(g.get_default_dtype()) if floating else "int64"
     _cast_to = None  # cast after construction when needed for torch dtype semantics
     if "dtype" not in kwargs and name in _DEFAULT_FLOAT_FACTORIES:
         default_dtype = _dtype_to_str(g.get_default_dtype())

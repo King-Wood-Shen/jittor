@@ -233,3 +233,94 @@ def test_tensor_operation_preserves_input_gradient(runtime, name):
     result.sum().backward()
     expected = getattr(np, name)(np.ones((2, 2), dtype="float32"))
     np.testing.assert_array_equal(source.grad.cpu().numpy(), expected)
+
+
+@pytest.mark.parametrize("explicit_none", [False, True])
+@pytest.mark.parametrize("keyword", [False, True])
+def test_arange_default_integer_dtype_is_long(runtime, explicit_none, keyword):
+    _, torch, device = runtime
+    options = {"device": device}
+    if explicit_none:
+        options["dtype"] = None
+    if keyword:
+        value = torch.arange(start=np.int64(1), end=np.int64(7), step=np.int64(2), **options)
+    else:
+        value = torch.arange(1, 7, 2, **options)
+    assert value.dtype == torch.int64
+    np.testing.assert_array_equal(value.numpy(), np.array([1, 3, 5], dtype=np.int64))
+
+
+@pytest.mark.parametrize("default_name", ["float32", "float64"])
+@pytest.mark.parametrize("explicit_none", [False, True])
+@pytest.mark.parametrize("float_source", ["python", "numpy", "tensor"])
+def test_arange_float_bounds_follow_public_default_dtype(runtime, default_name, explicit_none, float_source):
+    _, torch, device = runtime
+    previous = torch.get_default_dtype()
+    try:
+        default = getattr(torch, default_name)
+        torch.set_default_dtype(default)
+        if float_source == "python":
+            step = 0.25
+        elif float_source == "numpy":
+            step = np.float64(0.25)
+        else:
+            step = torch.tensor(0.25, dtype=torch.float32, device=device)
+        options = {"device": device}
+        if explicit_none:
+            options["dtype"] = None
+        value = torch.arange(0, 1, step, **options)
+        assert value.dtype == default
+        np.testing.assert_array_equal(value.numpy(), np.array([0, 0.25, 0.5, 0.75]))
+    finally:
+        torch.set_default_dtype(previous)
+
+
+def test_arange_integral_float_bound_still_uses_float_default(runtime):
+    _, torch, device = runtime
+    value = torch.arange(1.0, 4, device=device)
+    assert value.dtype == torch.get_default_dtype()
+    np.testing.assert_array_equal(value.numpy(), [1.0, 2.0, 3.0])
+
+
+def test_arange_integer_scalar_tensor_remains_long(runtime):
+    _, torch, device = runtime
+    end = torch.tensor(5, dtype=torch.int32, device=device)
+    value = torch.arange(end, dtype=None, device=device)
+    assert value.dtype == torch.int64
+    np.testing.assert_array_equal(value.numpy(), np.arange(5, dtype=np.int64))
+
+
+@pytest.mark.parametrize("explicit_none", [False, True])
+def test_arange_integer_dtype_does_not_follow_float64_default(runtime, explicit_none):
+    _, torch, device = runtime
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        options = {"device": device}
+        if explicit_none:
+            options["dtype"] = None
+        value = torch.arange(5, **options)
+        assert value.dtype == torch.int64
+        np.testing.assert_array_equal(value.numpy(), np.arange(5, dtype=np.int64))
+    finally:
+        torch.set_default_dtype(previous)
+
+
+@pytest.mark.parametrize("default_name", ["float32", "float64"])
+@pytest.mark.parametrize("explicit_none", [False, True])
+@pytest.mark.parametrize("floating_keyword", ["start", "end", "step"])
+def test_arange_keyword_float_argument_selects_default_dtype(runtime, default_name, explicit_none, floating_keyword):
+    _, torch, device = runtime
+    previous = torch.get_default_dtype()
+    try:
+        default = getattr(torch, default_name)
+        torch.set_default_dtype(default)
+        options = {"start": 0, "end": 2, "step": 1, "device": device}
+        options[floating_keyword] = float(options[floating_keyword])
+        if explicit_none:
+            options["dtype"] = None
+        value = torch.arange(**options)
+        assert value.dtype == default
+        np.testing.assert_array_equal(value.numpy(), [0.0, 1.0])
+    finally:
+        torch.set_default_dtype(previous)
