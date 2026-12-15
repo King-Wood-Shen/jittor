@@ -13,11 +13,12 @@
 namespace jittor {
 
 struct CudnnConv3dBackwardXOp : Op {
+    int benchmark_policy;
     Var* w, * dy, * dx;
     int xd, xh, xw, strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups;
     string xformat;
 
-    CudnnConv3dBackwardXOp(Var* w, Var* y, int depth, int height, int width, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd, int dilationh, int dilationw, int groups=1, string xformat="ncdhw");
+    CudnnConv3dBackwardXOp(Var* w, Var* y, int depth, int height, int width, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd, int dilationh, int dilationw, int groups=1, string xformat="ncdhw", int benchmark_policy=-2);
     
     const char* name() const override { return "cudnn_conv3d_backward_x"; }
     VarPtr grad(Var* out, Var* dout, Var* v, int v_index) override;

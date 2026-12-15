@@ -273,7 +273,7 @@ def test_autocast_dtype_and_gradients_replay(native_device):
 
 def test_reentrant_vjp_disables_amp_register_while_preserving_replay_amp(native_device, monkeypatch):
     if native_device != "cuda":
-        pytest.skip("checkpoint AMP VJP contract")
+        pytest.skip("CUDA checkpoint AMP VJP contract")
     observed_forward_amp = []
     observed_vjp_amp = []
     observed_checkpoint_retain_graph = []

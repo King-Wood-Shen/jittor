@@ -24,6 +24,8 @@ def randint_like(input, low, high=None, dtype=None, device=None,
     from ...context import get_install_context
     from ...frontend import tensor_frontend
     from ...nested import _torch_register_leaf
+    from ...types import _factory_device, _mark_meta_result
+    device = _factory_device(device, like=input, constructor=False)
     if high is None:
         low, high = 0, low
     context = get_install_context(jt)
@@ -37,4 +39,4 @@ def randint_like(input, low, high=None, dtype=None, device=None,
     if requires_grad:
         result.requires_grad_(True)
         _torch_register_leaf(result)
-    return result
+    return _mark_meta_result(result, device)

@@ -28,6 +28,7 @@
 #include "cache_device_scope.h"
 #include "stream_compat.h"
 #include "runtime/device.h"
+#include "runtime/conv_benchmark_policy.h"
 
 namespace jittor {
 
@@ -311,7 +312,7 @@ inline ConvPlanRequest conv_plan_request(
         const int dimW[4], bool filter_is_nhwc,
         const int dimY[4], const int strideY[4],
         const int pad[2], const int conv_stride[2], const int dilation[2],
-        cudnnMathType_t math_type) {
+        cudnnMathType_t math_type, int benchmark_policy=-1) {
     ConvPlanRequest r;
     memset(&r, 0, sizeof(r));
     r.kind = kind;
@@ -329,13 +330,14 @@ inline ConvPlanRequest conv_plan_request(
     // candidates: both belong in the key, because both change which plan the
     // build picks.
     r.allow_tf32 = math_type == CUDNN_TENSOR_OP_MATH_ALLOW_CONVERSION;
-    // Channels-last half precision is timed whatever `cudnn_benchmark` says:
+    // Native channels-last half precision is timed whatever `cudnn_benchmark` says:
     // there the heuristic's first plan is often not the fast one, and the
     // difference is most of what the layout is for -- a ResNet-50 batch-64
     // inference ran its NHWC convolutions in 6.6 ms on the first plan and in
     // 5.0 ms on the fastest of six, the same as PyTorch's.
     bool channels_last = dimX[1] > 1 && strideX[1] == 1;
-    r.benchmark = cudnn_benchmark != 0 || channels_last;
+    // A captured frontend choice outranks the native layout optimization.
+    r.benchmark = conv_benchmark_enabled(benchmark_policy, cudnn_benchmark, channels_last);
     return r;
 }
 

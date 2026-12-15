@@ -97,6 +97,38 @@ are rebuilt through the Jittor-backed cpp-extension API. Set
 the bootstrap disables CUDA fast-math contraction for Jittor's JIT kernels. A
 project's own extensions keep the options requested by their build definitions.
 
+## Conv benchmark policy
+
+During reentrant checkpoint replay, an explicit benchmark write conflicting
+with the entry snapshot raises `RuntimeError` before changing state; assigning
+the captured value is allowed. Replaying arbitrary policy changes inside the
+callable is not supported. Changes to the live setting outside the callable do
+not replace the captured replay policy. Isolation covers the current active
+Torch installation and native runtime, not two simultaneously active
+installations on the same native backend.
+
+`torch.backends.cudnn.benchmark` belongs to the current Torch installation and
+defaults to `False`. Explicit assignment also updates only that installation's
+Conv selection policy; it no longer calls native `jt.cudnn.set_benchmark`.
+This corrects the former bridge between the namespaces. Native Jittor's
+`-1/0/1` choices and state established before installation are preserved;
+native callers continue to use `jt.cudnn.set_benchmark`.
+
+CUDA two- and three-dimensional convolutions and their transposes, including
+one-dimensional convolutions lowered through the two-dimensional entry, capture
+the Torch benchmark choice at construction. Deferred execution, warmed module calls, recursive dtype conversion and
+gradients retain that choice; checkpoint replay retains the forward choice.
+`False` disables selection by candidate timing for that request, including
+channels-last inputs. It does not select an engine ID or guarantee bitwise
+agreement between library versions or algorithms. Layout optimization, FP32
+precision and BF16 reduction remain separate settings.
+
+This behavior requires the matching new core and its Conv construction
+interface. Passing records for older cores or extension caches do not replace
+ABI and device acceptance for the new build; CPU state tests do not establish
+CUDA execution. This section does not extend support for other cuDNN switches
+or claim support on every backend.
+
 ## Optional adapters
 
 Adapters use two public entry-point groups:

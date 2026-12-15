@@ -185,7 +185,7 @@ class TestAutocast(StubPolicyBase):
         bias = jt.random((16,), dtype="float32")
         with torch.autocast("cuda", dtype=torch.float16):
             out = torch.nn.functional.linear(x, weight, bias)
-        self.assertEqual(str(out.dtype), "float16")
+        self.assertEqual(out.dtype, torch.float16)
 
     def test_autocast_conv3d_keeps_the_compute_dtype_through_a_float32_bias(self):
         """A convolution adds its own bias; a float32 bias must not undo it.
@@ -203,7 +203,7 @@ class TestAutocast(StubPolicyBase):
         bias = jt.random((8,), dtype="float32")
         with torch.autocast("cuda", dtype=torch.float16):
             out = torch.nn.functional.conv3d(x, weight, bias, padding=1)
-        self.assertEqual(str(out.dtype), "float16")
+        self.assertEqual(out.dtype, torch.float16)
 
     def test_autocast_conv2d_module_keeps_the_compute_dtype_through_a_bias(self):
         """A module's bias add follows the autocast dtype.
@@ -239,7 +239,7 @@ class TestAutocast(StubPolicyBase):
         weight = jt.random((8, 4, 3, 3, 3), dtype="float32")
         bias = jt.random((8,), dtype="float32")
         out = torch.nn.functional.conv3d(x, weight, bias, padding=1)
-        self.assertEqual(str(out.dtype), "float32")
+        self.assertEqual(out.dtype, torch.float32)
 
     def test_autocast_rejects_a_dtype_it_cannot_express(self):
         self.assertRefuses(

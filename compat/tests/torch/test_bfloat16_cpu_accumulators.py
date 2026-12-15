@@ -90,7 +90,7 @@ class TestBFloat16CpuAccumulators:
         with patch.dict(os.environ, {"JT_BUILD_USE_MKL": "1"}), forbid_backend_fallbacks():
             ops = get_library_ops("mkl", load=True)
             if ops is None:
-                self.skipTest("optional oneDNN library is unavailable")
+                self.skipTest("optional oneDNN backend library is unavailable")
             original = ops.mkl_matmul
             calls = []
 

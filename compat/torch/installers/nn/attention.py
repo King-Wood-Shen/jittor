@@ -11,6 +11,7 @@ from jittor.nn.functional.attention import (
 from ....diagnostics import EXPECTED, swallowed, sdpa_flash_stats
 
 from ...context import get_install_context
+from ...tensor_state import compatibility_owner as _compatibility_owner
 from ...fidelity import Fidelity, register_fidelity
 
 from jittor._runtime.environment import getenv as _getenv
@@ -255,12 +256,12 @@ def _try_flash_scaled_dot_product_attention(query, key, value, attn_mask,
     lk = int(k_shape[-2])
     q_axes = tuple(list(range(p)) + [p + 1, p, p + 2])
     # Native flash-attn is an external C++/CUDA extension. Crossing that
-    # boundary with a lazy permute/reshape expression can leave the bridge
-    # holding transient metadata; clone materializes a stable row-major
-    # tensor while keeping the kernel path fused.
-    q_dense = query.permute(*q_axes).reshape((batch, lq, heads, head_dim)).clone()
-    k_dense = key.permute(*q_axes).reshape((batch, lk, key_heads, head_dim)).clone()
-    v_dense = value.permute(*q_axes).reshape((batch, lk, value_heads, head_dim)).clone()
+    # boundary with a lazy permute/reshape expression can leave noncontiguous
+    # storage even after clone(). The extension reads dense BSND memory, so
+    # materialize that layout before crossing the boundary.
+    q_dense = query.permute(*q_axes).reshape((batch, lq, heads, head_dim)).contiguous()
+    k_dense = key.permute(*q_axes).reshape((batch, lk, key_heads, head_dim)).contiguous()
+    v_dense = value.permute(*q_axes).reshape((batch, lk, value_heads, head_dim)).contiguous()
     try:
         out = fn(
             q_dense, k_dense, v_dense, dropout, float(sf), bool(is_causal))
@@ -373,7 +374,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
                          is_causal=is_causal, scale=scale, **precision_options)
             if out is not None:
                 _sdpa_flash_miss(miss)
-                return out
+                return _compatibility_owner(jt).as_tensor(out)
             del _ROUTES[route_key]
     dimension = int(query.shape[-1])
     scale_factor = (
@@ -384,7 +385,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
         query, key, value, attn_mask, dropout_p, is_causal,
         scale_factor, enable_gqa=enable_gqa)
     if flash is not None:
-        return flash
+        return _compatibility_owner(jt).as_tensor(flash)
     miss = _LAST_MISS[0]
     _NATIVE_LAST_FUSED[0] = None
     out = _native_scaled_dot_product_attention(
@@ -407,7 +408,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
     if route_key is not None and kernel is not None \
             and miss in ("mask", "no_backend", "dtype", "head_dim") and len(_ROUTES) < 256:
         _ROUTES[route_key] = (miss, kernel)
-    return out
+    return _compatibility_owner(jt).as_tensor(out)
 
 
 register_fidelity("torch.nn.functional.scaled_dot_product_attention", scaled_dot_product_attention, Fidelity.APPROXIMATE, "native attention mathematics with backend selection and GQA expansion; backend capability and precision restrictions apply")

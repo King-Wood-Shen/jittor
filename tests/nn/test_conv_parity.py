@@ -95,6 +95,42 @@ class _ConvParity:
                     with self.assertRaisesRegex(ValueError, "one-element sequence"):
                         jt.nn.Conv1d(2, 3, **options)
 
+    def test_conv2d_spatial_sequences_match_numpy(self):
+        x = self.rng.standard_normal((2, 2, 5, 7)).astype("float32")
+        weight = self.rng.standard_normal((3, 2, 2, 3)).astype("float32")
+        bias = self.rng.standard_normal(3).astype("float32")
+        expected = _numpy_conv(x, weight, bias, [(0, 0), (1, 1)],
+                               "zeros", (1, 2), 1)[:, :, ::2, :]
+        for sequence in (tuple, list):
+            with self.subTest(sequence=sequence):
+                with jt.flag_scope(use_cuda=self.use_cuda):
+                    layer = jt.nn.Conv2d(2, 3, sequence([2, 3]),
+                                         stride=sequence([2, 1]),
+                                         padding=sequence([0, 1]),
+                                         dilation=sequence([1, 2]))
+                    self.assertEqual(layer.kernel_size, (2, 3))
+                    self.assertEqual(layer.stride, (2, 1))
+                    self.assertEqual(layer.padding, (0, 1))
+                    self.assertEqual(layer.dilation, (1, 2))
+                    layer.weight.assign(jt.array(weight))
+                    layer.bias.assign(jt.array(bias))
+                    got = layer(jt.array(x)).numpy()
+                    direct = jt.nn.conv2d(jt.array(x), jt.array(weight), jt.array(bias),
+                                          stride=sequence([2, 1]),
+                                          padding=sequence([0, 1]),
+                                          dilation=sequence([1, 2])).numpy()
+                np.testing.assert_allclose(got, expected, atol=2e-5, rtol=2e-5)
+                np.testing.assert_allclose(direct, expected, atol=2e-5, rtol=2e-5)
+
+    def test_conv2d_spatial_lists_keep_positive_value_checks(self):
+        for name in ("kernel_size", "stride"):
+            for value in ([0, 2], [2, -1]):
+                options = dict(kernel_size=[2, 3], stride=[2, 1])
+                options[name] = value
+                with self.subTest(name=name, value=value):
+                    with self.assertRaisesRegex(ValueError, name + " must be greater than zero"):
+                        jt.nn.Conv2d(2, 3, **options)
+
     def _layer_and_input(self, in_channels, out_channels, groups, **kwargs):
         with jt.flag_scope(use_cuda=self.use_cuda):
             layer = jt.nn.Conv2d(in_channels, out_channels, 3, groups=groups,

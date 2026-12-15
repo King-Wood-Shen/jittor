@@ -42,10 +42,15 @@ class TestSetitem(unittest.TestCase):
         arr22 = jt.ones((2,2)) * 2
         arr2 = jt.concat([arr21, arr22], dim=0)
         arr2.sync()
+        # concat materializes the concatenated values; it is not a view of
+        # either input. Native and Python paths agree with the independent
+        # reference. Keep the real setitem sharing checks above separate.
+        np.testing.assert_array_equal(arr2.numpy(), [[1, 1], [1, 1], [2, 2], [2, 2]])
         arr21.data[0,0] = 3
         arr22.data[0,0] = 4
-        assert arr2[0,0] == 3
-        assert arr2[2,0] == 4
+        assert arr21[0,0] == 3 and arr22[0,0] == 4
+        assert arr2[0,0] == 1
+        assert arr2[2,0] == 2
 
     def test_getitem(self):
         # test for different slice type

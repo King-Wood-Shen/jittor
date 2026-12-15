@@ -31,6 +31,26 @@ _TEST_STATE_ROOT = pathlib.Path(
 ).expanduser() / "test_torch_bootstrap"
 
 
+def _run_cold_activation_probe(case):
+    """A first-activation contract needs a process collection has not configured."""
+    from jittor.compat.shim.runtime import _runtime_state
+
+    root = sys.modules.get("jittor")
+    if root is None or not _runtime_state(root).get("runtime_configured"):
+        return False
+    code = "\n".join((
+        "import runpy, unittest",
+        "namespace = runpy.run_path(%r)" % __file__,
+        "namespace['setUpModule']()",
+        "case = namespace[%r](%r)" % (type(case).__name__, case._testMethodName),
+        "result = unittest.TextTestRunner().run(unittest.TestSuite([case]))",
+        "raise SystemExit(0 if result.wasSuccessful() else 1)",
+    ))
+    result = run_python_child(["-c", code], text=True)
+    case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    return True
+
+
 def setUpModule():
     _TEST_STATE_ROOT.mkdir(parents=True, exist_ok=True)
 
@@ -1097,6 +1117,8 @@ class TestTorchBootstrap(unittest.TestCase):
             self.assertFalse(result["project_policy_leaked"])
 
     def test_required_install_failure_propagates_for_both_bootstrap_policies(self):
+        if _run_cold_activation_probe(self):
+            return
         from jittor.compat.shim import enable
 
         with tempfile.TemporaryDirectory(dir=str(_TEST_STATE_ROOT)) as d:
@@ -1211,6 +1233,8 @@ class TestShimSysPathOwnership(unittest.TestCase):
         self.assertEqual(sys.path.count(self.directory), 1)
 
     def test_enable_appends_the_project_and_prepends_only_its_own_dirs(self):
+        if _run_cold_activation_probe(self):
+            return
         source = pathlib.Path(
             sys.modules["jittor"].__file__).resolve().parents[1]
         calls = []

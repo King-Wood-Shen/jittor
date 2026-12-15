@@ -254,7 +254,10 @@ struct FrontendPolicy {
     long bits = 0;
     bool has_precision = false;
     long matmul = 0, cudnn = 0, bf16 = BF16_ALLOW_REDUCED;
+    bool has_conv_benchmark = false;
+    int conv_benchmark = -1;
     uint64 epoch = 0;
+    unsigned long thread_id = 0;
 };
 // Guarded by the GIL: apply_policy runs with it held (it may call Python).
 // Dropped when the type is collected.
@@ -266,6 +269,9 @@ void forget_frontend_policy(PyObject* type) { frontend_policies.erase(type); }
 FrontendPolicy read_frontend_policy(PyObject* type) {
     FrontendPolicy policy;
     policy.epoch = frontend_policy_epoch;
+    // Replay policy is context-local. A different Python thread must not
+    // reuse a type-policy value read inside this thread's replay context.
+    policy.thread_id = PyThread_get_thread_ident();
     PyObject* value = PyObject_GetAttrString(type, "_frontend_autograd_policy");
     if (!value) {
         if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
@@ -317,12 +323,26 @@ FrontendPolicy read_frontend_policy(PyObject* type) {
         << "frontend BF16 reduction policy must be in [0, 2]";
     policy.cudnn = cudnn;
     policy.bf16 = bf16;
+    PyObjHolder conv_getter(PyObject_GetAttrString(type, "_frontend_conv_policy"));
+    if (!conv_getter.obj) {
+        if (PyErr_ExceptionMatches(PyExc_AttributeError)) { PyErr_Clear(); return policy; }
+        throw std::runtime_error("cannot read frontend convolution policy");
+    }
+    PyObjHolder conv_value(PyObject_CallObject(conv_getter.obj, nullptr));
+    if (!conv_value.obj) throw std::runtime_error("cannot resolve frontend convolution policy");
+    USER_CHECK(PyLong_Check(conv_value.obj)) << "frontend convolution policy must be an integer";
+    long conv = PyLong_AsLong(conv_value.obj);
+    if (PyErr_Occurred()) throw std::runtime_error("invalid frontend convolution policy integer");
+    USER_CHECK(conv == 0 || conv == 1) << "frontend convolution policy must be zero or one";
+    policy.has_conv_benchmark = true;
+    policy.conv_benchmark = int(conv);
     return policy;
 }
 
 const FrontendPolicy& frontend_policy(PyObject* type) {
     auto found = frontend_policies.find(type);
-    if (found != frontend_policies.end() && found->second.epoch == frontend_policy_epoch)
+    if (found != frontend_policies.end() && found->second.epoch == frontend_policy_epoch
+            && found->second.thread_id == PyThread_get_thread_ident())
         return found->second;
     FrontendPolicy policy = read_frontend_policy(type);
     if (found == frontend_policies.end()) {
@@ -397,6 +417,13 @@ bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn, int& bf16
     return true;
 }
 
+bool frontend_conv_benchmark_policy(PyObject* type, int& policy) {
+    const FrontendPolicy& selected = frontend_policy(type);
+    if (!selected.has_conv_benchmark) return false;
+    policy = selected.conv_benchmark;
+    return true;
+}
+
 void PyTensorFrontendScope::apply_policy(PyObject* type, PyObject* candidate) {
     const FrontendPolicy policy = frontend_policy(type);
     if (!policy.has_autograd) return;
@@ -413,6 +440,10 @@ void PyTensorFrontendScope::apply_policy(PyObject* type, PyObject* candidate) {
     previous_placement_ = current_tensor_placement();
     restore_placement_ = true;
     set_tensor_placement(placement);
+    if (policy.has_conv_benchmark) {
+        previous_conv_benchmark_ = set_conv_benchmark_policy(policy.conv_benchmark);
+        restore_conv_benchmark_ = true;
+    }
     if (!policy.has_precision) return;
     previous_precision_ = current_float32_precision_policy();
     restore_precision_ = true;
@@ -452,9 +483,13 @@ PyTensorFrontendScope::PyTensorFrontendScope(
 }
 
 void PyTensorFrontendScope::restore() noexcept {
-    if (!token_ && previous_policy_ < 0 && !restore_placement_ && !restore_precision_) return;
+    if (!token_ && previous_policy_ < 0 && !restore_placement_ && !restore_precision_ && !restore_conv_benchmark_) return;
     PyObject *error_type = nullptr, *error_value = nullptr, *error_traceback = nullptr;
     PyErr_Fetch(&error_type, &error_value, &error_traceback);
+    if (restore_conv_benchmark_) {
+        reset_conv_benchmark_policy(previous_conv_benchmark_);
+        restore_conv_benchmark_ = false;
+    }
     if (restore_precision_) {
         set_float32_precision_policy(previous_precision_);
         restore_precision_ = false;

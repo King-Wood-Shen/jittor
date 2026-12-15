@@ -4,6 +4,8 @@ from jittor_core import ops as _native_ops
 
 from functools import update_wrapper
 from types import MethodType
+from contextlib import contextmanager
+from contextvars import ContextVar
 import weakref
 from typing import Any, Callable, Optional
 
@@ -25,6 +27,47 @@ _TIERS = {"highest": 0, "high": 1, "medium": 2}
 #: a new entry rather than reusing an old one. Weak: subclasses made at run time
 #: (a Parameter subclass) ask too and must stay collectable.
 _precision_state: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+# A checkpoint replay pins its owner's policy; nested module/functional
+# scopes must not replace it with a setting changed after the forward.
+_conv_replay_policy = ContextVar("jittor_conv_replay_policy", default=None)
+
+
+def _frontend_conv_policy(cls):
+    state = _precision_state.get(cls)
+    if state is None:
+        _frontend_precision_policy(cls)
+        state = _precision_state.get(cls)
+    if state is None:
+        return 0
+    replay = _conv_replay_policy.get()
+    if replay is not None and replay[0] is state:
+        return replay[1]
+    return int(state.conv_benchmark)
+
+
+def capture_conv_benchmark_policy(backend):
+    from .context import get_install_context
+    state = get_install_context(backend).state["cuda_runtime"]
+    replay = _conv_replay_policy.get()
+    return replay if replay is not None and replay[0] is state else (state, int(state.conv_benchmark))
+
+
+def validate_conv_benchmark_policy_write(state, value):
+    replay = _conv_replay_policy.get()
+    if replay is not None and replay[0] is state and int(value) != replay[1]:
+        raise RuntimeError("checkpoint replay cannot change its captured convolution benchmark policy")
+
+
+@contextmanager
+def conv_benchmark_replay_policy(snapshot, backend):
+    token = _conv_replay_policy.set(snapshot)
+    backend.core._invalidate_frontend_policies()
+    try:
+        yield
+    finally:
+        _conv_replay_policy.reset(token)
+        backend.core._invalidate_frontend_policies()
 
 
 def _frontend_precision_policy(cls):
@@ -85,13 +128,24 @@ def _placement_request(backend, device, like=None, default_placement=True):
     ``with torch.device(...)`` still applies.
     """
     if device is None:
-        if isinstance(like, backend.Var) and like.placement_backend >= 0:
-            return int(like.placement_backend), max(int(like.device_id), 0)
+        if isinstance(like, backend.Var):
+            if like.placement_backend >= 0:
+                return int(like.placement_backend), max(int(like.device_id), 0)
+            # A native Var may follow runtime placement (-1) while its storage
+            # and effective device are CUDA. Preserve that device when importing
+            # it into the frontend, rather than applying the factory default.
+            device = like.device
         # `with torch.device(d):` -- torch builds new tensors on `d`. `like`
         # keeps priority above because `torch.empty_like(x)` inherits x's
         # device rather than the ambient context's.
-        from .types import active_device_context
-        device = active_device_context()
+        from .types import active_device_context, _is_meta_device
+        if device is None:
+            context = active_device_context()
+            # Meta affects constructors only. An ordinary forward with no
+            # direct positional Tensor must not relocate existing CUDA inputs
+            # to host merely because a meta construction block surrounds it.
+            if default_placement or not _is_meta_device(context):
+                device = context
         if device is None and not default_placement:
             return None
         if device is None:
@@ -147,7 +201,7 @@ class tensor_frontend:
     """
 
     __slots__ = ("_type", "_device", "_like", "_default_placement", "_backend",
-                 "_token", "_placement_token", "_precision_token", "_policy_bits")
+                 "_token", "_placement_token", "_precision_token", "_conv_token", "_policy_bits")
 
     def __init__(self, tensor_type, *, device=None, like=None, default_placement=True):
         self._type = tensor_type
@@ -163,10 +217,11 @@ class tensor_frontend:
             return None
         core = backend.core
         self._token = core._set_tensor_frontend_type(self._type)
-        self._placement_token = self._precision_token = self._policy_bits = None
+        self._placement_token = self._precision_token = self._conv_token = self._policy_bits = None
         try:
             self._precision_token = core._set_float32_precision(
                 *self._type._frontend_precision_policy())
+            self._conv_token = core._set_conv_benchmark_policy(self._type._frontend_conv_policy())
             placement = _placement_request(backend, self._device, self._like,
                                            self._default_placement)
             if placement is not None:
@@ -196,6 +251,8 @@ class tensor_frontend:
             core._set_autograd_policy(bool(bits & 1), bool(bits & 2))
         if self._precision_token is not None:
             core._reset_float32_precision(self._precision_token)
+        if self._conv_token is not None:
+            core._reset_conv_benchmark_policy(self._conv_token)
         if self._placement_token is not None:
             core._reset_tensor_placement(self._placement_token)
         core._reset_tensor_frontend_type(self._token)
@@ -288,6 +345,7 @@ def make_tensor_type(backend):
         "_frontend_autograd_policy": 3,
         "_frontend_view_base_ownership": True,
         "_frontend_precision_policy": classmethod(_frontend_precision_policy),
+        "_frontend_conv_policy": classmethod(_frontend_conv_policy),
         "_make_subclass": staticmethod(tensor_make_subclass),
         "clone": clone,
         **tensor_object_properties(),

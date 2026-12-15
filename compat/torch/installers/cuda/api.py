@@ -346,7 +346,7 @@ class CudaRuntimeState:
     #: caches them per frontend type (py_tensor_frontend.cc, apply_policy), so
     #: every assignment -- direct, through a transaction, or its rollback --
     #: has to tell it to read them again.
-    _NATIVE_POLICY_FIELDS = frozenset(("matmul_precision", "cudnn_precision", "bf16_reduction"))
+    _NATIVE_POLICY_FIELDS = frozenset(("matmul_precision", "cudnn_precision", "bf16_reduction", "conv_benchmark"))
 
     def __setattr__(self, name, value):
         object.__setattr__(self, name, value)
@@ -367,6 +367,7 @@ class CudaRuntimeState:
         self.matmul_precision = "highest"
         self.cudnn_precision = "high"
         self.bf16_reduction = 0
+        self.conv_benchmark = False
         self.matmul_refinement = "high"
         self.empty_cache_mode = str(os.environ.get(
             "JITTOR_TORCH_CUDA_EMPTY_CACHE", "0")).strip().lower()
@@ -1048,24 +1049,21 @@ class _CudnnBackendModule(_types.ModuleType):
     def __getattribute__(self, name):
         if name == "allow_tf32":
             return _tf32_get("cudnn")
+        if name == "benchmark":
+            return _cuda_runtime().conv_benchmark
         return super().__getattribute__(name)
 
     def __setattr__(self, name, value):
-        # `benchmark` is the one setting whose write has a side effect
-        # on the runtime rather than on a flag, so the install-time
-        # default assignment below must not fire it: writing the
-        # default back would call set_benchmark(0) and clobber whatever
-        # the process had already chosen. `allow_tf32` needs no such
-        # gate -- it reads and writes the same flag, so assigning its
-        # own current value at install time is a no-op by construction.
-        if name == "benchmark" and not getattr(self, "_jittor_cudnn_init", False):
-            try:
-                if getattr(jt, "cudnn", None) is not None and hasattr(jt.cudnn, "set_benchmark"):
-                    jt.cudnn.set_benchmark(int(bool(value)))
-            except EXPECTED as exc:
-                swallowed("torch/installers/cuda/api.py cudnn.__setattr__: "
-                          "jt.cudnn.set_benchmark(%r)" % (value,), exc,
-                          "cuDNN autotuning stays as it was")
+        # This installation owns the Torch switch. Neither installation nor
+        # an explicit Torch write changes the native cuDNN process setting.
+        if name == "benchmark":
+            if not getattr(self, "_jittor_cudnn_init", False):
+                from ...frontend import validate_conv_benchmark_policy_write
+                selected = bool(value)
+                state = _cuda_runtime()
+                validate_conv_benchmark_policy_write(state, selected)
+                state.conv_benchmark = selected
+            return None
         if name == "allow_tf32":
             _tf32_set("cudnn", value)
             return None

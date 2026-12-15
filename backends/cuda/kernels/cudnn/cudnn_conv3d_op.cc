@@ -6,6 +6,7 @@
 // file 'LICENSE.txt', which is part of this source code package.
 // ***************************************************************
 #include "core/var.h"
+#include "runtime/conv_benchmark_policy.h"
 #include "cudnn_conv3d_op.h"
 #include "cudnn_descriptor.h"
 #include "cudnn_wrapper.h"
@@ -23,11 +24,13 @@ namespace jittor {
 
 #ifndef JIT
 
-static auto make_conv3d = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, string>("cudnn_conv3d");
+static auto make_conv3d = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, string, int>("cudnn_conv3d");
 
-CudnnConv3dOp::CudnnConv3dOp(Var* x, Var* w, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd, int dilationh, int dilationw, int groups, string xformat)
+CudnnConv3dOp::CudnnConv3dOp(Var* x, Var* w, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd, int dilationh, int dilationw, int groups, string xformat, int benchmark_policy)
     : x(x), w(w), strided(strided), strideh(strideh), stridew(stridew), paddingd(paddingd), paddingh(paddingh), paddingw(paddingw), dilationd(dilationd), dilationh(dilationh), dilationw(dilationw), groups(groups),
       xformat(move(xformat)) {
+    benchmark_policy = capture_conv_benchmark_policy(benchmark_policy);
+    this->benchmark_policy = benchmark_policy;
     cudnn_check_conv_inputs(x, w, groups);
     cudnn_check_conv_axis(strideh, paddingh, dilationh, "height");
     cudnn_check_conv_axis(stridew, paddingw, dilationw, "width");
@@ -47,7 +50,7 @@ CudnnConv3dOp::CudnnConv3dOp(Var* x, Var* w, int strided, int strideh, int strid
     if (xt || wt) {
         auto yp = make_conv3d(xt ? xt.ptr : x, wt ? wt.ptr : w,
             strided, strideh, stridew, paddingd, paddingh, paddingw,
-            dilationd, dilationh, dilationw, groups, this->xformat);
+            dilationd, dilationh, dilationw, groups, this->xformat, benchmark_policy);
         forward(yp);
         return;
     }
@@ -75,13 +78,14 @@ void CudnnConv3dOp::infer_shape() {
 }
 
 void CudnnConv3dOp::jit_prepare(JK& jk) {
+    jk << "«CONV_BENCHMARK_POLICY:" << benchmark_policy;
     jk << "«Tx:" << x->dtype();
     jk << "«Ty:" << y->dtype();
     jk << "«Tw:" << w->dtype();
 }
 
-static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, int, int, int, string>("cudnn_conv3d_backward_x");
-static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, int, int, int, string>("cudnn_conv3d_backward_w");
+static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, int, int, int, string, int>("cudnn_conv3d_backward_x");
+static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, int, int, int, int, string, int>("cudnn_conv3d_backward_w");
 
 VarPtr CudnnConv3dOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     int xn, xc, xd, xh, xw, wd, wh, ww, wci, wco, yn, yc, yd, yh, yw;
@@ -91,9 +95,9 @@ VarPtr CudnnConv3dOp::grad(Var* out, Var* dout, Var* v, int v_index) {
         x->shape.unpack(xn, xd, xh, xw, xc);
     w->shape.unpack(wco, wci, wd, wh, ww);
     if (v_index == 0) {
-        return make_backwardx(w, dout, xd, xh, xw, strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups, xformat);
+        return make_backwardx(w, dout, xd, xh, xw, strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups, xformat, benchmark_policy);
     } else {
-        return make_backwardw(x, dout, wd, wh, ww, strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups, xformat);
+        return make_backwardw(x, dout, wd, wh, ww, strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups, xformat, benchmark_policy);
     }
 }
 
@@ -111,6 +115,7 @@ template <typename T_ELEM> __inline__  cudnnDataType_t getDataType();
 // template <> __inline__ cudnnDataType_t getDataType<float>() { return CUDNN_DATA_FLOAT;  }
 
 void CudnnConv3dOp::jit_run() {
+    const int benchmark_policy = @CONV_BENCHMARK_POLICY;
     cudnnHandle_t handle_ = cudnn_bind_stream();
     auto& fwd_algo_cache = cudnn_fwd_algo_cache();
 
@@ -230,7 +235,8 @@ void CudnnConv3dOp::jit_run() {
     // Half precision used to be excluded here, which meant a 3D half
     // convolution was never measured and the flag did nothing in 3D
     // backward at all.
-    bool benchmark = cudnn_benchmark != 0;
+    bool benchmark = conv_benchmark_enabled(benchmark_policy, cudnn_benchmark);
+    LOGvv << "cudnn_conv3d benchmark policy=" >> benchmark_policy << "effective=" >> int(benchmark);
 
     // The key is a POD struct hashed as its bytes; see cudnn_conv_algo_key.h,
     // and tests/backends/cuda/test_cudnn_conv_algo_key.py for what keeps two
@@ -248,7 +254,7 @@ void CudnnConv3dOp::jit_run() {
         conv_compute_type, conv_math_key,
         filterFormat_oihw, groups, max_workspace_ratio,
         dimX, strideX, dimW, dimY, strideY,
-        padA, convstrideA, dilationA);
+        padA, convstrideA, dilationA, int(benchmark));
     // A description of that key, for debugging. LOGvvv does not evaluate its
     // operands unless the level asks for them, so this is free when off.
     // The hash is in the line because

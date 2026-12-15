@@ -81,6 +81,28 @@ CUDA、Triton、pip 和临时缓存都放在该运行时之下，并把 shim 部
 **为了数值一致性**，除非设了 `JITTOR_TORCH_KEEP_FAST_MATH=1`，引导过程会为 Jittor 的
 JIT kernel 关闭 CUDA fast-math contraction。项目自己的扩展保留其构建定义所请求的选项。
 
+## Conv benchmark 策略
+
+可重入 checkpoint 的 callable 内，若重算时显式写入与入口快照冲突的 benchmark 值，
+会在改变状态前抛出 `RuntimeError`；相同值赋值允许。尚未支持这种函数内动态策略轨迹的
+完整重放。callable 外修改 live 选择不影响已经捕获的重算策略。
+这里只保证当前活动 Torch 安装与原生运行时隔离；不声明同一 native backend 支持两个同时活动的安装。
+
+`torch.backends.cudnn.benchmark` 属于当前 Torch 安装，默认 `False`。显式赋值也只更新
+该安装的 Conv 选择策略，不再调用原生 `jt.cudnn.set_benchmark`；这是对旧版跨命名空间
+桥接行为的修正。原生 Jittor 的 `-1/0/1` 选择和安装前状态保留，原生调用仍通过
+`jt.cudnn.set_benchmark` 控制。
+
+CUDA 二维／三维 Conv 及其转置、经二维入口实现的一维 Conv，在构造时捕获 Torch 的
+benchmark 选择。延迟执行、模块热路径、递归 dtype 转换和梯度沿用已捕获的选择；
+checkpoint 重算保留前向选择。`False` 禁止该请求通过
+计时候选选优，包括 channels-last 输入；它不指定 engine 编号，也不保证不同库版本
+或算法的结果逐位相同。布局优化、FP32 精度和 BF16 reduction 是独立设置。
+
+这一行为需要匹配的新核心及其 Conv 构造接口。旧 core／扩展缓存的通过记录不能替代
+新构建的 ABI 与设备验收；CPU 状态测试也不证明 CUDA 执行通过。此处不扩展其他
+cuDNN switches 或所有后端的支持范围。
+
 ## 可选适配器
 
 适配器使用两个公开的 entry-point 组：

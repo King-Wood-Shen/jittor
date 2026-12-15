@@ -4,6 +4,7 @@
 #include "core/common.h"
 #include "runtime/tensor_placement.h"
 #include "runtime/float32_precision.h"
+#include "runtime/conv_benchmark_policy.h"
 
 namespace jittor {
 
@@ -57,6 +58,7 @@ void invalidate_frontend_policies();
 // The float32 precision tiers of a frontend type, from the same cache the
 // scopes below read; false when the type publishes none.
 bool frontend_precision_tiers(PyObject* type, int& matmul, int& cudnn, int& bf16);
+bool frontend_conv_benchmark_policy(PyObject* type, int& policy);
 
 // Raw thread-local policy token, without resolving frontend defaults.
 // @pyjt(_get_float32_precision)
@@ -76,6 +78,8 @@ class PyTensorFrontendScope {
     bool restore_placement_ = false;
     Float32PrecisionPolicy previous_precision_;
     bool restore_precision_ = false;
+    int previous_conv_benchmark_ = -1;
+    bool restore_conv_benchmark_ = false;
     void apply_policy(PyObject* type, PyObject* candidate=nullptr);
     void restore() noexcept;
     void select(PyObject* self, PyObject** args, int64 count, bool scan_sequences);

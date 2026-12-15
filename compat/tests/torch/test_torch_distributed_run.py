@@ -15,6 +15,12 @@ class TestDistributedRun(unittest.TestCase):
         from jittor.distributed.launch import _parse_args, _rank_environment
 
         self.assertIs(torch.distributed.run._native_arguments, _native_arguments)
+        from jittor.compat._aliases import torch_namespace_owned
+        from jittor.compat import torch as compat
+
+        self.assertTrue(torch_namespace_owned(torch))
+        self.assertIs(compat.install(torch), torch)
+        self.assertIs(compat.install(torch), torch)
         args = _parse_args(_native_arguments([
             '--nproc_per_node', '2', '--master_port', '29601', '--nnodes', '1',
             '--node_rank', '0', '--master_addr', '127.0.0.1',
@@ -41,6 +47,16 @@ class TestDistributedRun(unittest.TestCase):
         for unsupported in (['--nnodes', '2'], ['--max-restarts', '1'], ['--nproc-per-node', '0']):
             with self.subTest(unsupported=unsupported), self.assertRaises(SystemExit):
                 _native_arguments(unsupported + ['train.py'])
+
+    def test_module_help_keeps_the_filesystem_loader(self):
+        from _helpers.child_process import run_python_child
+
+        result = run_python_child(
+            ['-m', 'torch.distributed.run', '--help'],
+            timeout=60, text=True, merge_stderr=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('--nproc-per-node', result.stdout)
+        self.assertNotIn('RuntimeWarning', result.stdout)
 
     def test_native_default_still_masks_devices(self):
         from jittor.distributed.launch import _parse_args, _rank_environment

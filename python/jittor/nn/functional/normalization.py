@@ -486,7 +486,17 @@ def layer_norm(
     if _output_requires_grad(x, weight, bias):
         fast = _layer_norm_cuda(x, normalized_shape, weight, bias, eps)
     else:
-        fast = _layer_norm_no_grad_cuda(x, normalized_shape, weight, bias, eps)
+        # Keep the existing composite statistics for other widths/scalar affine.
+        qualified_bf16_affine = (
+            len(normalized_shape) == 1 and int(normalized_shape[0]) in (1024, 4096)
+            and all(isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) == "bfloat16"
+                    for v in (x, weight, bias))
+            and dispatch_context(x, weight, bias).backend == "cuda")
+        if qualified_bf16_affine:
+            fast = _layer_norm_no_grad_cuda(
+                x, normalized_shape, weight, bias, eps, allow_bfloat16=True)
+        else:
+            fast = _layer_norm_no_grad_cuda(x, normalized_shape, weight, bias, eps)
     if fast is not None:
         # The restore only ever changes a half-typed result, so ask that
         # question first and keep `_restore_half_dtype` off every call that is

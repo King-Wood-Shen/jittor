@@ -93,14 +93,14 @@ class Conv(jt.Module):
             raise ValueError(f"groups must must be greater than zero, got {groups}")
         assert in_channels % groups == 0, 'in_channels must be divisible by groups'
         assert out_channels % groups == 0, 'out_channels must be divisible by groups'
-        if isinstance(kernel_size, tuple):
+        if isinstance(kernel_size, (tuple, list)):
             for size in kernel_size:
                 if size <= 0:
                     raise ValueError(f"kernel_size must be greater than zero, got {kernel_size}")
         else:
             if kernel_size <= 0:
                 raise ValueError(f"kernel_size must be greater than zero, got {kernel_size}")
-        if isinstance(stride, tuple):
+        if isinstance(stride, (tuple, list)):
             for size in stride:
                 if size <= 0:
                     raise ValueError(f"stride must be greater than zero, got {stride}")
@@ -128,11 +128,11 @@ class Conv(jt.Module):
         # torch accepts int OR sequence (list/tuple); _pair normalizes int->2-tuple
         # and passes sequences through, so a *list* kernel_size no longer falls into
         # the scalar branch (which produced nested ([k,k],[k,k]) and crashed init).
-        self.kernel_size = _pair(kernel_size)
-        self.stride = _pair(stride)
+        self.kernel_size = tuple(_pair(kernel_size))
+        self.stride = tuple(_pair(stride))
         # A string stays a string, as on torch's layers; nn.conv2d resolves it.
-        self.padding = padding if isinstance(padding, str) else _pair(padding)
-        self.dilation = _pair(dilation)
+        self.padding = padding if isinstance(padding, str) else tuple(_pair(padding))
+        self.dilation = tuple(_pair(dilation))
         # torch's name and layout for the widths an explicit padding_mode uses.
         self._reversed_padding_repeated_twice = _reversed_padding_repeated_twice(
             self.padding, self.kernel_size, self.dilation)

@@ -213,8 +213,8 @@ class TestFp32PrecisionRefusesWhatItCannotDeliver(Base):
 class TestInstallDoesNotDisturbWhatItFinds(Base):
     def test_reinstalling_leaves_the_flags_where_they_were(self):
         # `cudnn.allow_tf32` is a view, so the install-time default assignment
-        # writes back the value it just read. `benchmark` is the one setting
-        # whose write hits the runtime, which is why it keeps its init gate.
+        # writes back the value it just read. Conv benchmark has a separate
+        # installation-owned policy and must not alter the native runtime.
         for enabled in (True, False):
             self._force("cudnn", enabled)
             before = torch.backends.cudnn.allow_tf32

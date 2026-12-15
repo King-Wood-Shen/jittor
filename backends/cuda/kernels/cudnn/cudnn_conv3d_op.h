@@ -10,10 +10,11 @@
 namespace jittor {
 
 struct CudnnConv3dOp : Op {
+    int benchmark_policy;
     Var* x, * w, * y;
     int strided, strideh, stridew, paddingd, paddingh, paddingw, dilationd, dilationh, dilationw, groups;
     string xformat;
-    CudnnConv3dOp(Var* x, Var* w, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd=1, int dilationh=1, int dilationw=1, int groups=1, string xformat="ncdhw");
+    CudnnConv3dOp(Var* x, Var* w, int strided, int strideh, int stridew, int paddingd, int paddingh, int paddingw, int dilationd=1, int dilationh=1, int dilationw=1, int groups=1, string xformat="ncdhw", int benchmark_policy=-2);
     
     const char* name() const override { return "cudnn_conv3d"; }
     VarPtr grad(Var* out, Var* dout, Var* v, int v_index) override;

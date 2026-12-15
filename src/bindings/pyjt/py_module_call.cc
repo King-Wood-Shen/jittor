@@ -430,9 +430,9 @@ PyObject* conv2d_inference(PyObject* dict, PyObject* x) {
             source = channels_last_source(op->inputs().front());
     }
     static auto make_cudnn_conv = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int,
-                                                 string, string, string>("cudnn_conv");
+                                                 string, string, string, int>("cudnn_conv");
     VarPtr y = make_cudnn_conv(source ? source.ptr : a, filter.ptr, sh, sw, ph, pw, dh, dw, 1,
-                               source ? "acdb" : "abcd", "ohwi", "acdb");
+                               source ? "acdb" : "abcd", "ohwi", "acdb", get_conv_benchmark_policy());
     PyObject* out = wrap_like_input(x, move(y));
     if (has_bias) {
         PyObject* sum = PyNumber_Add(out, bias);
@@ -1164,6 +1164,10 @@ PyObject* module_call_native(PyObject* module, PyObject* args, PyObject* kwargs)
     PyObject* type_token = set_tensor_frontend_type(info.tensor_type);
     PyObject* placement_token = nullptr;
     auto previous_precision = current_float32_precision_policy();
+    int previous_conv_benchmark = get_conv_benchmark_policy();
+    // Module-boundary flushing can throw after the normal dispatch catch.
+    // Keep the construction policy protected through that final submission.
+    ConvBenchmarkPolicyRestore conv_benchmark_restore(previous_conv_benchmark);
     int previous_policy = -1;
     PyObject* result = nullptr;
     try {
@@ -1176,6 +1180,9 @@ PyObject* module_call_native(PyObject* module, PyObject* args, PyObject* kwargs)
                 bf16 = int(PyLong_AsLong(PyTuple_GET_ITEM(tiers.obj, 2)));
         }
         set_float32_precision_policy({matmul, cudnn, bf16});
+        int conv_benchmark;
+        if (frontend_conv_benchmark_policy(info.tensor_type, conv_benchmark))
+            set_conv_benchmark_policy(conv_benchmark);
         if (like_var && like_var->placement.explicit_backend)
             placement_token = set_tensor_placement_context(
                 int(like_var->placement.device.backend), std::max(like_var->device_id, 0));
@@ -1190,6 +1197,7 @@ PyObject* module_call_native(PyObject* module, PyObject* args, PyObject* kwargs)
     } catch (...) {
         if (previous_policy >= 0) set_autograd_policy(previous_policy & 1, previous_policy & 2);
         set_float32_precision_policy(previous_precision);
+        reset_conv_benchmark_policy(previous_conv_benchmark);
         if (placement_token) { reset_tensor_placement_context(placement_token); Py_DECREF(placement_token); }
         reset_tensor_frontend_type(type_token);
         Py_DECREF(type_token);
@@ -1201,6 +1209,7 @@ PyObject* module_call_native(PyObject* module, PyObject* args, PyObject* kwargs)
     // A module boundary: where a batch is cut for the worker thread.
     if (result && !error_type) runtime_executor().flush_at_module_boundary();
     set_float32_precision_policy(previous_precision);
+    reset_conv_benchmark_policy(previous_conv_benchmark);
     if (placement_token) { reset_tensor_placement_context(placement_token); Py_DECREF(placement_token); }
     reset_tensor_frontend_type(type_token);
     Py_DECREF(type_token);

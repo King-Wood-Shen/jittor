@@ -29,6 +29,8 @@ def _official_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|native_forward_backward_dropout=1"
+    # Numerical compile policy belongs in both the ELF path and import identity.
+    digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn", digest)
 
@@ -50,6 +52,8 @@ def _official_packed_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|direct_packed_forward=6"
+    # Numerical compile policy belongs in both the ELF path and import identity.
+    digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn_packed", digest)
 
