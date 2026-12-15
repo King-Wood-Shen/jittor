@@ -26,7 +26,7 @@ def _observe(value, dtype='bfloat16'):
     return value.float32().numpy()
 
 
-@pytest.mark.parametrize('length', (1, 7, 128, 257, 1024))
+@pytest.mark.parametrize('length', (1, 7, 31, 32, 33, 128, 257, 1024, 1025, 2048, 2049))
 @pytest.mark.parametrize('log', (False, True))
 @pytest.mark.parametrize('requires_grad', (False, True))
 def test_bfloat16_forward_matches_same_fp32_kernel(length, log, requires_grad):
@@ -48,7 +48,7 @@ def test_bfloat16_forward_matches_same_fp32_kernel(length, log, requires_grad):
     assert jt.core.backend_fallback_count() == initial
 
 
-@pytest.mark.parametrize('length', (1, 7, 128, 257, 1024))
+@pytest.mark.parametrize('length', (1, 7, 31, 32, 33, 128, 257, 1024, 1025, 2048, 2049))
 @pytest.mark.parametrize('log', (False, True))
 def test_bfloat16_first_gradient_uses_rounded_output(length, log):
     jt, softmax = _runtime()
@@ -85,4 +85,50 @@ def test_bfloat16_all_negative_infinity_policy(log, zero_all_neg_inf):
             np.testing.assert_array_equal(actual, np.zeros_like(actual))
         else:
             assert np.isnan(actual).all()
+    assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize('length', (1, 7, 31, 32, 33, 1025, 2048, 2049))
+@pytest.mark.parametrize('dtype', ('float32', 'bfloat16'))
+def test_short_row_odd_batch_and_empty_outer_dimension(length, dtype):
+    jt, softmax = _runtime()
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        # Odd row counts exercise partially occupied blocks/sub-warps.
+        values = np.random.RandomState(431 + length).normal(0, 2, (3, length)).astype(np.float32)
+        if dtype == 'bfloat16':
+            values = _bf16(values)
+        x = jt.array(values).cast(dtype).stop_grad()
+        actual = _observe(softmax(x), dtype)
+        shifted = np.exp(values.astype(np.float64) - values.max(-1, keepdims=True))
+        exact = shifted / shifted.sum(-1, keepdims=True)
+        expected = _bf16(exact) if dtype == 'bfloat16' else exact.astype(np.float32)
+        np.testing.assert_allclose(actual, expected,
+                                   rtol=8e-3 if dtype == 'bfloat16' else 2e-6,
+                                   atol=1e-7)
+        empty = jt.array(np.empty((0, length), np.float32)).cast(dtype).stop_grad()
+        output = softmax(empty)
+        output.sync()
+        assert tuple(output.shape) == (0, length)
+        assert str(output.dtype).replace('torch.', '') == dtype
+    assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize('dtype', ('float32', 'bfloat16'))
+@pytest.mark.parametrize('log', (False, True))
+@pytest.mark.parametrize('zero_all_neg_inf', (False, True))
+@pytest.mark.parametrize('length', (7, 33))
+def test_short_rows_do_not_swallow_nan_or_positive_infinity(dtype, log, zero_all_neg_inf, length):
+    jt, softmax = _runtime()
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        values = np.full((3, length), -np.inf, np.float32)
+        values[0, min(7, length - 1)] = np.nan
+        values[1, min(5, length - 1)] = np.inf
+        # A normal finite row verifies neighboring sub-warps are independent.
+        values[2] = np.linspace(-2, 2, length)
+        actual = _observe(softmax(jt.array(values).cast(dtype), log=log,
+                                  zero_all_neg_inf=zero_all_neg_inf), dtype)
+        assert np.isnan(actual[:2]).all()
+        assert np.isfinite(actual[2]).all()
     assert jt.core.backend_fallback_count() == initial

@@ -1,10 +1,10 @@
 # Jittor wheel contents baseline (SHA-256 and exact archive member paths)
 # source-wheel: jittor-2.0.2-py3-none-any.whl
-# source-wheel-sha256: 4879f77a604f92dc62b0fdcba26f7fd5962c8f0cba879d3eee05308e0637a2c7
+# source-wheel-sha256: d24016c441940e9e5f92df13173c7451354f5c861872e1e0e544d19b69c5982e
 # entries: 1178
 # Regenerate only after reviewing every path and content change.
 79cba151e46f9e68593deb61a6c9634ac479d85ec0042cd6ba781246a9b764bb  jittor-2.0.2.dist-info/METADATA
-a4eefc96c11bdc1f5377f9ecc1f6799e0c52490852ee0a4701dba201afc66bc5  jittor-2.0.2.dist-info/RECORD
+81e8394984d4aa2543b86749a7151895c18257b2082ef5a4132e45293c3bdf78  jittor-2.0.2.dist-info/RECORD
 2b6eb4118ce7cd7b09601406aa623c553c4476265836f0d9c16f5c061f7efcc0  jittor-2.0.2.dist-info/WHEEL
 435a22ada7651633d681246096725d6b8a5d15b729df61706c5637cbc58c39c7  jittor-2.0.2.dist-info/entry_points.txt
 8b18f18c9c43b17e6e2bcdefc8df9d423c12e6769d5d13cf6a46fed31e7e1666  jittor-2.0.2.dist-info/licenses/LICENSE.txt
@@ -397,7 +397,7 @@ c6f30ae895aa48f43e6c830d79100327a5f5cb2c949d84bfef5292b240ee919d  jittor/backend
 62614f52daf5e045e30a6e2cd3441135865fe21d7e911db70cc597da4acf8005  jittor/backends/cuda/kernels/nn/rms_norm_training_cuda.py
 e03caea8f8066096076f41a1a551097e29d6fedea24d499678557a6570187385  jittor/backends/cuda/kernels/nn/rope_cuda.py
 49f3526b2a0c77e8dfae085e9e8225a65ebcd90655b05ca38fa071779a3d8ba5  jittor/backends/cuda/kernels/nn/silu_training_cuda.py
-26fcc123d83f04a3043f294f9b6c7d4c0614d633ebea6375e4836adb5ae08d92  jittor/backends/cuda/kernels/nn/softmax_cuda.py
+64ad75e9c3e755e34d62fcb07c49e2d59f220e2e4d6e65b9808586c89b1fc332  jittor/backends/cuda/kernels/nn/softmax_cuda.py
 883206f41c4186abbce8af87e7f7ed221fdc7eaffcc42cebc253c7ec0dcb8a18  jittor/backends/cuda/kernels/nn/swiglu_cuda.py
 e41d104fd67c496e8d6b23259a6ce743941882d338dde110ec3a75b55635b2f4  jittor/backends/cuda/kernels/optim/__init__.py
 b6476cb20f1a80eb82c6e3277a8bc190e4d526435782e3f52577e389ae3cdf38  jittor/backends/cuda/kernels/optim/fused_adamw_cuda.py

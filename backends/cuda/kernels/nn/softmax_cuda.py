@@ -5,7 +5,7 @@ from jittor import nn
 from jittor._core.dtypes import dtype_name
 from functools import lru_cache
 from jittor._runtime.backend_libraries import library_resource
-from jittor._runtime.dispatch import optional_kernel, select_kernel
+from jittor._runtime.dispatch import dispatch_context, optional_kernel, select_kernel
 
 def _supports_softmax(a, log=False, zero_all_neg_inf=False, dim=-1):
     if not a.shape:
@@ -67,9 +67,97 @@ __global__ void kernel(in0_type* x, in1_type* g, out0_type* dx, int len) {{
 }}
 int len = in0->shape[in0->shape.size()-1];
 int rows = in0->numel() / len;
-kernel<<<rows, {threads}>>>(in0_p, in1_p, out0_p, len);
-CHECK(0 == cudaGetLastError());
+if (rows) {{
+    kernel<<<rows, {threads}>>>(in0_p, in1_p, out0_p, len);
+    CHECK(0 == cudaGetLastError());
+}}
 ''')
+
+
+@lru_cache(maxsize=256)
+def _short_softmax_source(length, log, zero_all_neg_inf):
+    # One sub-warp owns one row. Keep all subtraction, exponentiation and
+    # accumulation in FP32, and round only when storing the requested dtype.
+    # The XOR tree has a fixed order independent of CUB's block algorithm.
+    width = min(32, 1 << (length - 1).bit_length())
+    slots = (1 << (length - 1).bit_length()) // width
+    rows_per_block = 128 // width
+    return f"""
+__global__ void softmax_short(in0_type* x, out0_type* y, int64_t rows) {{
+    constexpr int width = {width};
+    constexpr int slots = {slots};
+    constexpr int length = {length};
+    constexpr int need_log = {int(log)};
+    constexpr int zero_neg_inf = {int(zero_all_neg_inf)};
+    int64_t row = int64_t(blockIdx.x) * blockDim.y + threadIdx.y;
+    if (row >= rows) return;
+    int lane = threadIdx.x;
+    unsigned mask = __activemask();
+    float values[slots];
+    #pragma unroll
+    for (int i = 0; i < slots; ++i) {{
+        int col = lane + i * width;
+        values[i] = col < length ? float(x[row * length + col]) : -INFINITY;
+    }}
+    float maximum = values[0];
+    int all_neg_inf = 1;
+    #pragma unroll
+    for (int i = 0; i < slots; ++i) {{
+        maximum = maximum > values[i] ? maximum : values[i];
+        // Padding is -Inf. NaN in any actual column prevents the explicit
+        // all-masked policy from silently replacing the row with zeros.
+        all_neg_inf &= values[i] == -INFINITY;
+    }}
+    #pragma unroll
+    for (int offset = width / 2; offset > 0; offset /= 2) {{
+        float other = __shfl_xor_sync(mask, maximum, offset, width);
+        maximum = maximum < other ? other : maximum;
+        all_neg_inf &= __shfl_xor_sync(mask, all_neg_inf, offset, width);
+    }}
+    float sum = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < slots; ++i) {{
+        float shifted = values[i] - maximum;
+        if (need_log) {{
+            values[i] = shifted;
+            sum += expf(shifted);
+        }} else {{
+            values[i] = zero_neg_inf && all_neg_inf ? 0.0f : expf(shifted);
+            sum += values[i];
+        }}
+    }}
+    #pragma unroll
+    for (int offset = width / 2; offset > 0; offset /= 2)
+        sum += __shfl_xor_sync(mask, sum, offset, width);
+    float normalizer = need_log ? logf(sum) : sum;
+    #pragma unroll
+    for (int i = 0; i < slots; ++i) {{
+        int col = lane + i * width;
+        if (col < length) {{
+            float value = need_log ? values[i] - normalizer
+                : (zero_neg_inf && all_neg_inf ? 0.0f : values[i] / normalizer);
+            y[row * length + col] = out0_type(value);
+        }}
+    }}
+}}
+int64_t rows = in0->numel() / {length};
+if (rows) {{
+    softmax_short<<<(rows + {rows_per_block - 1}) / {rows_per_block},
+                    dim3({width}, {rows_per_block})>>>(in0_p, out0_p, rows);
+    CHECK(0 == cudaGetLastError());
+}}
+"""
+
+
+def _short_softmax_forward(x, length, log, zero_all_neg_inf):
+    result = jt.code(x.shape, x.dtype, [x], cuda_header="""
+#include <cmath>
+#include <type/fp16_compute.h>
+""", cuda_src=_short_softmax_source(length, log, zero_all_neg_inf))
+    # Device numeric_limits in the existing half-type header are constexpr.
+    # This is a front-end option, independent of the selected math policy.
+    result.compile_options = {"FLAGS: --expt-relaxed-constexpr": 1}
+    return result
 
 
 @lru_cache(maxsize=256)
@@ -116,6 +204,10 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
 
     class CodeSoftmax(jt.Function):
         def execute(self, x):
+            if (length <= 2048 and dtype_name(x.dtype) in ("float32", "bfloat16")
+                    and dispatch_context(x).backend == "cuda"):
+                self.save_vars = _short_softmax_forward(x, length, log, zero_all_neg_inf)
+                return self.save_vars
             self.save_vars = jt.code(x.shape, x.dtype, [x], cuda_header=f'''
 #include <{library_resource('cub', 'home')}cub/cub.cuh>
 #include <type/fp16_compute.h>
@@ -184,8 +276,10 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
 int len = in0->shape[in0->shape.size()-1];
 int bnum = in0->numel() / len;
 cudaGetLastError();
-kernel<<<bnum, {tnum}>>>(in0_p, out0_p, len);
-CHECK(0 == cudaGetLastError());
+if (bnum) {{
+    kernel<<<bnum, {tnum}>>>(in0_p, out0_p, len);
+    CHECK(0 == cudaGetLastError());
+}}
 ''')
             return self.save_vars
 
@@ -240,8 +334,10 @@ __global__ void kernel(in0_type* x, in1_type* y, out0_type* z, int len) {{
 int len = in0->shape[in0->shape.size()-1];
 int bnum = in0->numel() / len;
 cudaGetLastError();
-kernel<<<bnum, {tnum}>>>(in0_p, in1_p, out0_p, len);
-CHECK(0 == cudaGetLastError());
+if (bnum) {{
+    kernel<<<bnum, {tnum}>>>(in0_p, in1_p, out0_p, len);
+    CHECK(0 == cudaGetLastError());
+}}
 """)
     return CodeSoftmax
 
@@ -301,8 +397,10 @@ __global__ void kernel(in0_type* x, out0_type* y, int len) {{
 }}
 int len = in0->shape[in0->shape.size()-1];
 int rows = in0->numel() / len;
-kernel<<<rows, {threads}>>>(in0_p, out0_p, len);
-CHECK(0 == cudaGetLastError());
+if (rows) {{
+    kernel<<<rows, {threads}>>>(in0_p, out0_p, len);
+    CHECK(0 == cudaGetLastError());
+}}
 ''')
             return self.save_vars
 
