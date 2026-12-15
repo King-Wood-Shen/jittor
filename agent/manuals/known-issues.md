@@ -1971,3 +1971,16 @@ workaround.
 - Exit condition: intentional lazy modules have explicit ownership and
   initial-surface tests isolate their premise; the minimal import-order
   sequence passes without weakening foreign-module rejection.
+
+
+## KI-COMPAT-027: Torch arange infers native integer dtype or a float for None
+
+- Severity: Medium (public dtype contract; not established as a downstream floating-point divergence cause).
+- Status: Open; reproduced on CUDA at baseline `c9f110a6e9b49687568ae68274e955a14ce1a5a3`; compatibility fix prepared, runtime regression pending.
+- Owner: Torch factory compatibility maintainers.
+- Symptom: the original Qwen2 position indices and their independent leaf replay are `torch.int32`; the public Torch integer default is `int64`. Explicit `dtype=None` also reaches the generic floating default branch.
+- Cause: `_constructor_adapter` inherits native Jittor's integer-index default when dtype is omitted, while its generic None handling uses the default floating dtype. Native Jittor's default is separate and must remain unchanged.
+- Validation: Candidate266440.0 passed87 CUDA factory tests with zero fallback; genuine Native265729.0 passed32 CUDA contracts. Mac ARM64 passed118 unique directed tests on a baseline containing its ABI fix. Full-model numerical acceptance and baseline/platform structural gates remain separate.
+- Evidence: [dated diagnostic and validation boundary](../../docs/results/2026-12-14-torch-arange-default-dtype.md). The independently verified forty CUDA boundary arrays are identical within Candidate; the original diagnostic remains FAILED and has missing final state proofs. The independent Native 2.11 CPU contract preparation covers twenty-four cases without CUDA initialization.
+- Workaround: a caller with a known intended dtype can request it explicitly; the official downstream test and diagnostic inputs are not patched or cast.
+- Exit condition: the compatibility-only inference passes omitted/None integer and floating scalar cases, explicit dtype and placement regressions on real CPU/CUDA, with no extra host reads for Var dtype inference; downstream reproduction is rechecked separately. ROCm/NPU remain unverified until their own hardware checks.
