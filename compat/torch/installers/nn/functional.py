@@ -89,6 +89,51 @@ def _linear(input, weight, bias=None):
         return native(input, weight, bias)
 
 
+def _conv1d(input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv1d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, dilation, groups)
+
+
+def _conv2d(input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv2d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, dilation, groups)
+
+
+def _conv3d(input, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv3d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, dilation, groups)
+
+
+def _conv_transpose1d(input, weight, bias=None, stride=1, padding=0,
+                      output_padding=0, groups=1, dilation=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv_transpose1d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, output_padding, groups, dilation)
+
+
+def _conv_transpose2d(input, weight, bias=None, stride=1, padding=0,
+                      output_padding=0, groups=1, dilation=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv_transpose2d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, output_padding, groups, dilation)
+
+
+def _conv_transpose3d(input, weight, bias=None, stride=1, padding=0,
+                      output_padding=0, groups=1, dilation=1):
+    context = get_install_context(jt)
+    native = context.state["nn_functional_native"]["_jt_conv_transpose3d"]
+    with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        return native(input, weight, bias, stride, padding, output_padding, groups, dilation)
+
+
 def _softmax(input, dim=-1, _stacklevel=3, dtype=None):
     _context = get_install_context(jt)
     _jt_softmax = _context.state["nn_functional_native"]['_jt_softmax']
@@ -298,6 +343,18 @@ def _install_functional(ctx):
     else:
         F = nn.functional
     if hasattr(nn, "relu"): F.relu = nn.relu
+    _jt_conv1d = nn.conv1d
+    _jt_conv2d = nn.conv2d
+    _jt_conv3d = nn.conv3d
+    _jt_conv_transpose1d = nn.conv_transpose1d
+    _jt_conv_transpose2d = nn.conv_transpose2d
+    _jt_conv_transpose3d = nn.conv_transpose3d
+    F.conv1d = _conv1d
+    F.conv2d = _conv2d
+    F.conv3d = _conv3d
+    F.conv_transpose1d = _conv_transpose1d
+    F.conv_transpose2d = _conv_transpose2d
+    F.conv_transpose3d = _conv_transpose3d
     if hasattr(nn, "gelu"): F.gelu = nn.gelu
     if hasattr(nn, "softmax"):
         # torch: F.softmax(input, dim=None, _stacklevel=3, dtype=None).
@@ -422,6 +479,12 @@ def _install_functional(ctx):
         "_jt_softmax": locals().get("_jt_softmax"),
         "_jt_log_softmax": locals().get("_jt_log_softmax"),
         "_jt_linear": locals().get("_jt_linear"),
+        "_jt_conv1d": _jt_conv1d,
+        "_jt_conv2d": _jt_conv2d,
+        "_jt_conv3d": _jt_conv3d,
+        "_jt_conv_transpose1d": _jt_conv_transpose1d,
+        "_jt_conv_transpose2d": _jt_conv_transpose2d,
+        "_jt_conv_transpose3d": _jt_conv_transpose3d,
         "_jt_interpolate": locals().get("_jt_interpolate"),
         "_jt_ce": locals().get("_jt_ce"),
         "_CNEG": locals().get("_CNEG"),

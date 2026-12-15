@@ -30,7 +30,7 @@ from ..factories import _install_random_and_linspace, _set_use_cuda, _wrap_const
 
 from ..numerical import log_softmax as _numerical_log_softmax, masked_select as _numerical_masked_select, softmax as _numerical_softmax
 
-from ...types import _DEVICE_CTX_STACK, _device_is_cpu, _device_is_cuda, _dtype_to_str, _make_cpu_resident, _make_cuda_resident, _mark_cpu_like, _var_has_cpu_residency_hint, _var_is_cpu_resident, current_accelerator_index, device, dtype, _cuda_index_of, _is_index, _move_to_cuda_index
+from ...types import _device_is_cpu, _device_is_cuda, _dtype_to_str, _factory_device, _is_meta_device, _mark_meta_result, _make_cpu_resident, _make_cuda_resident, _mark_cpu_like, _var_has_cpu_residency_hint, _var_is_cpu_resident, current_accelerator_index, device, dtype, _cuda_index_of, _is_index, _move_to_cuda_index
 
 from ...fidelity import Fidelity, register_fidelity
 
@@ -526,6 +526,10 @@ def _array_keep_dtype(data):
 def tensor(data, dtype=None, device=None, requires_grad=False, **kw):
     g = compatibility_owner(jt)
     Var = g.Var
+    device = _factory_device(device, like=data if isinstance(data, jt.Var) else None)
+    meta = _is_meta_device(device)
+    if isinstance(data, Var) and data.is_meta and not meta:
+        raise NotImplementedError("Cannot copy out of meta tensor; no data!")
     with tensor_frontend(Var, device=device, like=data):
         import numpy as _np
         ds = _dtype_to_str(dtype)
@@ -533,7 +537,13 @@ def tensor(data, dtype=None, device=None, requires_grad=False, **kw):
                         "uint16", "uint32", "uint64", "float16", "float32", "float64",
                         "complex64", "complex128"}
         storage_dtype = ds if ds in numpy_dtypes else "float32" if ds == "bfloat16" else None
-        if isinstance(data, jt.Var):
+        if isinstance(data, jt.Var) and meta:
+            # No data needs copying to a metadata-only result; never relabel
+            # a real input object (as_tensor may otherwise return it directly).
+            v = jt.empty(data.shape, dtype=ds or data.dtype)
+            if getattr(data, "_torch_0d", False):
+                v._torch_0d = True
+        elif isinstance(data, jt.Var):
             v = jt.Var.copy(data).detach()
         elif isinstance(data, (_np.ndarray, _np.generic)):
             # NumPy input carries its own dtype; explicit conversion happens
@@ -580,12 +590,20 @@ def tensor(data, dtype=None, device=None, requires_grad=False, **kw):
         if requires_grad:
             v.requires_grad_(True)
             _torch_register_leaf(v)
-        return v
+        return _mark_meta_result(v, device)
 
 
 def as_tensor(data, dtype=None, device=None):
     g = compatibility_owner(jt)
     Var = g.Var
+    device = _factory_device(device, like=data if isinstance(data, jt.Var) else None)
+    if isinstance(data, jt.Var) and _is_meta_device(device):
+        if isinstance(data, Var) and data.is_meta and (dtype is None or _jittor_dtype_name(data.dtype) == _dtype_to_str(dtype)):
+            return data
+        return tensor(data, dtype=dtype, device=device,
+                      requires_grad=data.requires_grad if isinstance(data, Var) else not data.is_stop_grad())
+    if isinstance(data, Var) and data.is_meta:
+        raise NotImplementedError("Cannot copy out of meta tensor; no data!")
     with tensor_frontend(Var, device=device, like=data):
         if isinstance(data, jt.Var):
             r = data if isinstance(data, Var) else g.Tensor(data)

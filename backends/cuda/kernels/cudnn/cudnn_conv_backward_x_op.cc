@@ -9,6 +9,7 @@
 // ***************************************************************
 #include "mem/allocator.h"
 #include "core/var.h"
+#include "runtime/conv_benchmark_policy.h"
 #include "cudnn_conv_backward_x_op.h"
 #include "cudnn_descriptor.h"
 #include "cudnn_wrapper.h"
@@ -51,11 +52,13 @@ static inline void set_shape(Var* x, const char* f, const string& format, int a,
         shape[0], shape[1], shape[2], shape[3]));
 }
 
-static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string>("cudnn_conv_backward_x");
+static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv_backward_x");
 
-CudnnConvBackwardXOp::CudnnConvBackwardXOp(Var* w, Var* dy, int height, int width, int strideh, int stridew, int paddingh, int paddingw, int dilationh, int dilationw, int groups, string xformat, string wformat, string yformat) 
+CudnnConvBackwardXOp::CudnnConvBackwardXOp(Var* w, Var* dy, int height, int width, int strideh, int stridew, int paddingh, int paddingw, int dilationh, int dilationw, int groups, string xformat, string wformat, string yformat, int benchmark_policy)
         : w(w), dy(dy), xh(height), xw(width), strideh(strideh), stridew(stridew), paddingh(paddingh), paddingw(paddingw), dilationh(dilationh), dilationw(dilationw), groups(groups),
       xformat(move(xformat)), wformat(move(wformat)), yformat(move(yformat)) {
+    benchmark_policy = capture_conv_benchmark_policy(benchmark_policy);
+    this->benchmark_policy = benchmark_policy;
     cudnn_check_conv_inputs(w, dy, groups);
     cudnn_check_conv_axis(strideh, paddingh, dilationh, "height");
     cudnn_check_conv_axis(stridew, paddingw, dilationw, "width");
@@ -77,7 +80,7 @@ CudnnConvBackwardXOp::CudnnConvBackwardXOp(Var* w, Var* dy, int height, int widt
     if (wt || dyt) {
         auto dxp = make_backwardx(wt ? wt.ptr : w, dyt ? dyt.ptr : dy,
             xh, xw, strideh, stridew, paddingh, paddingw, dilationh, dilationw,
-            groups, this->xformat, this->wformat, this->yformat);
+            groups, this->xformat, this->wformat, this->yformat, benchmark_policy);
         forward(dxp);
         return;
     }
@@ -95,6 +98,7 @@ void CudnnConvBackwardXOp::infer_shape() {
 }
 
 void CudnnConvBackwardXOp::jit_prepare(JK& jk) {
+    jk << "«CONV_BENCHMARK_POLICY:" << benchmark_policy;
     jk << "«Tx:" << dx->dtype();
     jk << "«Ty:" << dy->dtype();
     jk << "«Tw:" << w->dtype();
@@ -103,17 +107,17 @@ void CudnnConvBackwardXOp::jit_prepare(JK& jk) {
     jk << "«YFORMAT:" << yformat;
 }
 
-static auto make_conv = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, string, string, string>("cudnn_conv");
-static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string>("cudnn_conv_backward_w");
+static auto make_conv = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv");
+static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv_backward_w");
 
 VarPtr CudnnConvBackwardXOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     int xn, xc, wh, ww, wci, wco, yn, yc, yd, yh, yw;
     w->shape.unpack(wco, wci, wh, ww);
     
     if (v_index == 0) {
-        return make_backwardw(dout, dy, wh, ww, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat);
+        return make_backwardw(dout, dy, wh, ww, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat, benchmark_policy);
     } else {
-        return make_conv(dout, w, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat);
+        return make_conv(dout, w, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat, benchmark_policy);
     }
 }
 
@@ -124,6 +128,7 @@ VarPtr CudnnConvBackwardXOp::grad(Var* out, Var* dout, Var* v, int v_index) {
 
 
 void CudnnConvBackwardXOp::jit_run() {
+    const int benchmark_policy = @CONV_BENCHMARK_POLICY;
     auto x = dx;
     auto y = dy;        
     cudnnHandle_t handle_ = cudnn_bind_stream();
@@ -209,7 +214,8 @@ void CudnnConvBackwardXOp::jit_run() {
             getDataType<Tx>(), getDataType<Tw>(), getDataType<Ty>(),
             dimX, strideX, dimW,
             filterFormat_@WFORMAT == CUDNN_TENSOR_NHWC,
-            dimY, strideY, padA, convstrideA, dilationA, conv_math_type);
+            dimY, strideY, padA, convstrideA, dilationA, conv_math_type, benchmark_policy);
+        LOGvv << "cudnn_conv_backward_x benchmark policy=" >> benchmark_policy << "effective=" >> int(req.benchmark);
         if (cudnn_conv_backend_run(req, x->ptr<Tx>(), w->ptr<Tw>(), y->ptr<Ty>())) {
             return;
         }
@@ -248,7 +254,8 @@ void CudnnConvBackwardXOp::jit_run() {
     int perf_count;
     STACK_ALLOC(cudnnConvolutionBwdDataAlgoPerf_t,perf_results,num_algos);
     cudnnConvolutionBwdDataAlgo_t algo;
-    bool benchmark=true;
+    bool benchmark=conv_benchmark_enabled(benchmark_policy, 1);
+    LOGvv << "cudnn_conv_backward_x benchmark policy=" >> benchmark_policy << "effective=" >> int(benchmark);
 
     // The key is a POD struct hashed as its bytes; see cudnn_conv_algo_key.h,
     // and tests/backends/cuda/test_cudnn_conv_algo_key.py for what keeps two
@@ -270,7 +277,7 @@ void CudnnConvBackwardXOp::jit_run() {
         conv_compute_type, conv_math_key,
         filterFormat_@WFORMAT, groups, max_workspace_ratio,
         dimX, strideX, dimW, dimY, strideY,
-        padA, convstrideA, dilationA);
+        padA, convstrideA, dilationA, int(benchmark));
     auto iter = bwdx_algo_cache.find(algo_key);
     
     if (iter!=bwdx_algo_cache.end()) algo = iter->second;

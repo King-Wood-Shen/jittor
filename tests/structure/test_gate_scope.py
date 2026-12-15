@@ -413,3 +413,21 @@ def test_skip_reason_summary_and_threshold_are_wired():
     # and the sixth a placeholder reason string.
     assert "_OTHER_SKIP_REASONS[reason] += 1" in source
     assert "_OTHER_SKIP_REASONS.most_common(10)" in source
+
+
+@pytest.mark.parametrize("reason", ("optional dependency accelerate is not installed", "optional accelerate dependency is not installed"))
+@pytest.mark.parametrize("setting", ("1", "true", "yes", "on"))
+def test_source_backed_optional_skip_reasons_keep_required_dependency_fail_closed(monkeypatch, setting, reason):
+    from _helpers import pytest_policy as policy
+
+    monkeypatch.delenv("JITTOR_REQUIRE_ACCELERATE", raising=False)
+    assert policy._environment_explains({reason})
+    assert policy.classify_skip_reason_bucket(reason) == "environment"
+    monkeypatch.setenv("JITTOR_REQUIRE_ACCELERATE", setting)
+    assert not policy._environment_explains({reason})
+    assert policy.classify_skip_reason_bucket(reason) == "other"
+    assert policy.classify_skip_reason_bucket("mystery skip") == "other"
+    assert policy.classify_skip_reason_bucket("opt-in unknown broken gate") == "other"
+    for opt_in in gate_scope.OPT_IN_SKIP_PATTERNS:
+        assert policy.classify_skip_reason_bucket(opt_in) == "opt-in"
+        assert policy._environment_explains({opt_in})

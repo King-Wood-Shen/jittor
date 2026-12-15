@@ -21,7 +21,9 @@ def eye(n, m=None, dtype=None, device=None, requires_grad=False, out=None, **kwa
     from ...frontend import tensor_frontend
     from ...nested import _torch_register_leaf
     from ...tensor_state import compatibility_owner
+    from ...types import _factory_device, _mark_meta_result
     target = compatibility_owner(jt)
+    device = _factory_device(device)
     if out is not None:
         if dtype is not None and _dtype_to_str(dtype) != _dtype_to_str(out.dtype):
             raise RuntimeError("eye: dtype must match out dtype")
@@ -41,7 +43,7 @@ def eye(n, m=None, dtype=None, device=None, requires_grad=False, out=None, **kwa
         return out
     if requires_grad:
         _torch_register_leaf(result)
-    return result
+    return _mark_meta_result(result, device)
 
 
 def pairwise_distance(x1, x2, p=2.0, eps=1e-6, keepdim=False):

@@ -38,6 +38,7 @@ class TestCudaStreams(unittest.TestCase):
         matmul = torch.backends.cuda.matmul
         old_fp16 = matmul.allow_fp16_reduced_precision_reduction
         old_bf16 = matmul.allow_bf16_reduced_precision_reduction
+        old_bf16_split_k = matmul.allow_bf16_reduced_precision_reduction_split_k
         old_matmul_precision = matmul.fp32_precision
         old_conv_precision = torch.backends.cudnn.conv.fp32_precision
         old_rnn_precision = torch.backends.cudnn.rnn.fp32_precision
@@ -53,11 +54,12 @@ class TestCudaStreams(unittest.TestCase):
             self.assertEqual(
                 matmul.allow_fp16_reduced_precision_reduction, (False, False))
             self.assertEqual(
-                matmul.allow_bf16_reduced_precision_reduction, (False, False))
+                matmul.allow_bf16_reduced_precision_reduction, False)
+            self.assertFalse(matmul.allow_bf16_reduced_precision_reduction_split_k)
             self.assertEqual(torch.backends.cuda._preferred_blas_library, "cublaslt")
         finally:
             matmul.allow_fp16_reduced_precision_reduction = old_fp16
-            matmul.allow_bf16_reduced_precision_reduction = old_bf16
+            matmul.allow_bf16_reduced_precision_reduction = (old_bf16, old_bf16_split_k)
             matmul.fp32_precision = old_matmul_precision
             torch.backends.cudnn.conv.fp32_precision = old_conv_precision
             torch.backends.cudnn.rnn.fp32_precision = old_rnn_precision

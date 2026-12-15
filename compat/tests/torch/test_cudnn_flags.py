@@ -3,11 +3,11 @@
 Missing entirely, so MiniMax-H3's reference path died with
 `module 'torch.backends.cudnn' has no attribute 'flags'`.
 
-What it does and does not do: it restores the attributes, it does **not**
-change which kernels run. cudnn's four switches here are already settings
-nothing acts on -- convolution picks its own path -- and this does not make
-them act. What it buys is that the value read back inside the block is the one
-that was set, and that the block is not an AttributeError.
+The context restores the attributes after normal or exceptional exit.
+Benchmark is an installation-owned Conv selection policy captured by the
+constructed operator; setting it does not write the native Jittor benchmark.
+These attribute/context tests alone do not establish CUDA execution semantics
+or support for every other cuDNN switch.
 """
 import unittest
 

@@ -91,6 +91,16 @@ class TestTorchShimAliases(unittest.TestCase):
         )
         return json.loads(line[len("RESULT="):])
 
+    def _fresh_module_graph(self):
+        # Compare fresh import orders with a fresh baseline. Optional public
+        # leaves imported by earlier tests belong only to the parent process.
+        return self._run_order("""
+import json, sys
+import jittor.torch_compat
+import torch
+print('RESULT=' + json.dumps(sorted(k for k in sys.modules if k == 'torch' or k.startswith('torch.'))))
+""")
+
     def test_legacy_package_and_audit_submodules_are_same_objects(self):
         pairs = (
             ("jittor.compat.shim", "jittor.torch_shim"),
@@ -244,10 +254,7 @@ print('RESULT=' + json.dumps({'preserved': True}))
 
     @pytest.mark.xdist_group("torch_shim_module_graph")
     def test_canonical_and_legacy_first_orders_keep_module_graph(self):
-        expected = sorted(
-            name for name in sys.modules
-            if name == "torch" or name.startswith("torch.")
-        )
+        expected = self._fresh_module_graph()
         scripts = (
             """
 import importlib, json, sys
@@ -290,10 +297,7 @@ print('RESULT=' + json.dumps(sorted(k for k in sys.modules if k == 'torch' or k.
     def test_deployed_first_is_same_module_and_same_module_graph(self):
         from jittor.compat.shim.deploy import deploy
 
-        expected = sorted(
-            name for name in sys.modules
-            if name == "torch" or name.startswith("torch.")
-        )
+        expected = self._fresh_module_graph()
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "site-packages"
             deploy(target)

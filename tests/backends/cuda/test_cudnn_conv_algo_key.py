@@ -66,7 +66,7 @@ HEADER = ROOT / "backends/cuda/libraries/cudnn/include/cudnn_conv_algo_key.h"
 
 #: How many configurations ``matrix()`` builds.  Asserted, so that a matrix that
 #: silently shrank could not report zero collisions out of nothing.
-CONFIG_COUNT = 40
+CONFIG_COUNT = 42
 
 #: Configurations that differ in exactly one field, written once in C++ and
 #: shared by all three cases, so the real key, the text key it replaced and the
@@ -93,6 +93,7 @@ struct Config {
     int dtype_x, dtype_w, dtype_y;
     int compute_type, math_type;
     int filter_format, groups;
+    int benchmark_policy;
     float workspace_ratio;
     int dim_x[5], stride_x[5];
     int dim_w[5];
@@ -131,6 +132,7 @@ static Config base_2d() {
     c.filter_format = 0;
     c.groups = 1;
     c.workspace_ratio = 0.25f;
+    c.benchmark_policy = -1;
     int dim_x[5] = {4, 8, 16, 16, 0};
     int dim_w[5] = {8, 8, 3, 3, 0};
     int dim_y[5] = {4, 8, 16, 16, 0};
@@ -189,6 +191,8 @@ static std::vector<Config> matrix() {
     c = base_2d(); c.label = "filter=nhwc";  c.filter_format = 1;      v.push_back(c);
     c = base_2d(); c.label = "groups=2";     c.groups = 2;             v.push_back(c);
     c = base_2d(); c.label = "workspace=.5"; c.workspace_ratio = 0.5f; v.push_back(c);
+    c = base_2d(); c.label = "benchmark=off"; c.benchmark_policy = 0; v.push_back(c);
+    c = base_2d(); c.label = "benchmark=on";  c.benchmark_policy = 1; v.push_back(c);
 
     // One extent at a time, on each of the three tensors.
     c = base_2d(); c.label = "x-n=5"; c.dim_x[0] = 5; c.dim_y[0] = 5;
@@ -243,7 +247,7 @@ static ConvAlgoKey key_of(const Config& c) {
         c.compute_type, c.math_type,
         c.filter_format, c.groups, c.workspace_ratio,
         c.dim_x, c.stride_x, c.dim_w, c.dim_y, c.stride_y,
-        c.pad, c.conv_stride, c.dilation);
+        c.pad, c.conv_stride, c.dilation, c.benchmark_policy);
 }
 """
 

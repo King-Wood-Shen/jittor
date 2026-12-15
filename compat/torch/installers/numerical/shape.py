@@ -164,8 +164,10 @@ def triu_indices(row, col, offset=0, *, dtype=None, device=None, layout=None):
     import operator
     from . import jt
     from ...context import get_install_context
+    from ...types import _factory_device, _mark_meta_result
 
     g = get_install_context(jt).target_namespace
+    device = _factory_device(device)
     row, col, offset = operator.index(row), operator.index(col), operator.index(offset)
     if row < 0 or col < 0:
         raise RuntimeError("row and col must be non-negative")
@@ -178,7 +180,8 @@ def triu_indices(row, col, offset=0, *, dtype=None, device=None, layout=None):
         return g.empty((2, 0), dtype=dtype, device=device)
     rows = g.arange(row, dtype=g.int64, device=device).reshape((-1, 1))
     cols = g.arange(col, dtype=g.int64, device=device).reshape((1, -1))
-    return g.nonzero(cols - rows >= offset, as_tuple=False).transpose(0, 1).to(dtype=dtype)
+    result = g.nonzero(cols - rows >= offset, as_tuple=False).transpose(0, 1).to(dtype=dtype)
+    return _mark_meta_result(result, device)
 
 
 def fliplr(input):

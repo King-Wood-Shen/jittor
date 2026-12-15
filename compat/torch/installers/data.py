@@ -560,9 +560,15 @@ def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
     enabled = autocast_is_enabled(device)
     dtype = autocast_configured_dtype(device)
     cache_enabled = autocast_cache_enabled()
+    from ..frontend import capture_conv_benchmark_policy, conv_benchmark_replay_policy
+    from contextlib import contextmanager
+    conv_snapshot = capture_conv_benchmark_policy(jt)
 
+    @contextmanager
     def replay_context():
-        return autocast(device_type=device, enabled=enabled, dtype=dtype, cache_enabled=cache_enabled)
+        with autocast(device_type=device, enabled=enabled, dtype=dtype, cache_enabled=cache_enabled), \
+                conv_benchmark_replay_policy(conv_snapshot, jt):
+            yield
 
     from jittor.autograd.checkpoint import _checkpoint_impl
     return _checkpoint_impl(fn, args, kwargs, preserve_rng_state=preserve_rng_state,

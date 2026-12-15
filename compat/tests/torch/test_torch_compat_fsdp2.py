@@ -1016,13 +1016,17 @@ class TestFSDP2Compat(unittest.TestCase):
 
         self.assertTrue(issubclass(AbstractFSDPModule, FSDPModule))
 
-    def test_module_to_empty_preserves_materialized_parameters(self):
+    def test_module_to_empty_preserves_parameter_metadata(self):
         module = torch.nn.Linear(3, 2)
-        before = [parameter.numpy().copy() for parameter in module.parameters()]
+        before = [(tuple(parameter.shape), parameter.dtype, parameter.device,
+                   parameter.requires_grad) for parameter in module.parameters()]
         returned = module.to_empty(device="cpu")
         self.assertIs(returned, module)
-        for parameter, expected in zip(module.parameters(), before):
-            np.testing.assert_array_equal(parameter.numpy(), expected)
+        # Native to_empty replaces storage without copying its old values.
+        # Uninitialized values are not part of this API's contract.
+        after = [(tuple(parameter.shape), parameter.dtype, parameter.device,
+                  parameter.requires_grad) for parameter in module.parameters()]
+        self.assertEqual(after, before)
 
     def test_private_clip_grad_helpers(self):
         from torch.nn.utils.clip_grad import (

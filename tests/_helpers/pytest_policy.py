@@ -711,6 +711,8 @@ _SKIP_BUCKET_ORDER = (
     "environment",
     "other",
 )
+from _helpers.gate_scope import OPT_IN_SKIP_PATTERNS
+
 _SKIP_BUCKET_PATTERNS = {
     # Not the same fact as "this box has no accelerator", and the difference is
     # the whole point of counting it apart. A test that wants two devices skips
@@ -768,7 +770,7 @@ _SKIP_BUCKET_PATTERNS = {
         # A documented known-failing case with its own switch; see the
         # note on the same pattern in `gate_scope.ENVIRONMENT_SKIP_PATTERNS`.
         "jt_test_thread_race",
-    ),
+    ) + OPT_IN_SKIP_PATTERNS,
     # The subject itself says the case does not apply: an OpInfo entry that
     # declares no second derivative, no numpy reference, or no differentiable
     # sample. A fact about the operator, not about this machine -- and, like
@@ -943,6 +945,9 @@ def _accepted_skip_patterns():
         required.add("trellis")
     if os.environ.get("JITTOR_REQUIRE_DATATROVE", "").strip().lower() in ("1", "true", "yes", "on"):
         required.add("datatrove")
+    if os.environ.get("JITTOR_REQUIRE_ACCELERATE", "").strip().lower() in ("1", "true", "yes", "on"):
+        required.add("accelerate is not installed")
+        required.add("optional accelerate dependency is not installed")
     # The inversion: a session that declares it has real PyTorch cannot also
     # accept "no torch" as an explanation, or it reports success for the one
     # thing it exists to check.

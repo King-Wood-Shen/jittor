@@ -8,6 +8,9 @@ import jittor as jt
 
 from jittor._runtime.fallback import forbid_backend_fallbacks
 
+# Even the host probes link a CUDA shim; the remaining cases execute CUDA kernels.
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+
 _SOURCE = r'''
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>

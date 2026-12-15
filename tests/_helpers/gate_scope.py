@@ -69,6 +69,11 @@ EXCLUDED = ()
 #: things* rather than phrases: "No CUDA found", "cuda is required" and "not
 #: use cublas, skip" are three ways of saying the same fact about the machine,
 #: and a phrase list would have to grow one entry per author.
+# These exact reasons are emitted only by the named ecosystem opt-in switches.
+# Keep the list narrow: an arbitrary "opt-in" skip still needs justification.
+OPT_IN_SKIP_PATTERNS = ('opt-in real openmmlab training gate', 'opt-in source-bound openmmlab training gate', 'opt-in source-bound verl training gate', 'opt-in longformer 32768-token gate', 'opt-in real swift trainer gate')
+
+
 ENVIRONMENT_SKIP_PATTERNS = (
     # accelerators and the libraries that only exist alongside them. `nvcc` is
     # here because a CUDA *compiler* is the thing whose absence a CPU-only build
@@ -99,6 +104,10 @@ ENVIRONMENT_SKIP_PATTERNS = (
     "vllm",
     # The safetensors format tests: the optional package is not installed.
     "safetensors",
+    # Exact optional dependency and source-only package-resolution conditions.
+    "accelerate is not installed",
+    "optional accelerate dependency is not installed",
+    "jittor is not installed in this interpreter, so there is no resolution to check",
     # Facts about the *runner* rather than the machine's hardware: a case that
     # asserts directory permissions cannot hold when the suite runs as root,
     # because root bypasses them.
@@ -151,7 +160,7 @@ ENVIRONMENT_SKIP_PATTERNS = (
     # single-case file, so it also executed nothing -- red the run for doing what
     # it was written to do.
     "jt_test_thread_race",
-)
+) + OPT_IN_SKIP_PATTERNS
 
 #: The subset of the above that stops being an explanation once a session
 #: promises to *have* an independent PyTorch.

@@ -45,5 +45,17 @@ def main(argv=None):
     return launch(_native_arguments(argv))
 
 
+# This filesystem leaf stays lazy so ``python -m torch.distributed.run`` can
+# execute it with a real loader. Ordinary imports must nevertheless join the
+# same registry as the synthetic parent graph, or a later install() mistakes
+# our own entry point for an unowned third-party module.
+if __name__ == 'torch.distributed.run':
+    import sys as _sys
+    import torch as _torch
+    from jittor.compat.torch.context import get_install_context as _get_context
+
+    _get_context(_torch).registry.publish(__name__, _sys.modules[__name__])
+
+
 if __name__ == '__main__':
     raise SystemExit(main())

@@ -230,7 +230,14 @@ class OpenMMLabGateTests(unittest.TestCase):
         path = ROOT / "compat/tests/torch/test_ecosystem_openmmlab.py"
         spec = importlib.util.spec_from_file_location("openmmlab_admission_probe", path)
         module = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, {"_ecosystem_harness": fake}):
+        training = types.ModuleType("_ecosystem_openmmlab_harness")
+        training.compare_training = mock.Mock(
+            side_effect=AssertionError("admission must fail before training")
+        )
+        with mock.patch.dict(sys.modules, {
+            "_ecosystem_harness": fake,
+            "_ecosystem_openmmlab_harness": training,
+        }):
             spec.loader.exec_module(module)
         gate = module.EcosystemOpenMMLab()
         with self.assertRaisesRegex(AssertionError, "independent real Torch"):
@@ -245,6 +252,7 @@ class OpenMMLabGateTests(unittest.TestCase):
             for method in (gate.test_mmengine_train_step, gate.test_mmcv_convmodule_train_step):
                 with self.assertRaisesRegex(AssertionError, "requires available"):
                     method()
+        training.compare_training.assert_not_called()
 
     def nox_session(self, environment):
         tree = ast.parse((ROOT / "noxfile.py").read_text())

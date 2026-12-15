@@ -1047,6 +1047,8 @@ include src/runtime/backends/cuda_streams.h
 include src/runtime/collective_dtype.h
 include src/runtime/configuration.cc
 include src/runtime/configuration.h
+include src/runtime/conv_benchmark_policy.cc
+include src/runtime/conv_benchmark_policy.h
 include src/runtime/cuda_streams.h
 include src/runtime/device.cc
 include src/runtime/device.h

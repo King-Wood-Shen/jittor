@@ -17,7 +17,7 @@ from ..api_delegates import bind_delegates
 import jittor as jt
 import numpy as np
 
-from ..types import _dtype_to_str
+from ..types import _dtype_to_str, _factory_device, _mark_meta_result
 from ..nested import _torch_register_leaf
 from ..fidelity import Fidelity, register_fidelity
 from ...diagnostics import EXPECTED, swallowed
@@ -85,6 +85,9 @@ def _invoke_factory(name, args, kwargs):
         std = kwargs.get("std", args[1] if len(args) > 1 else None)
         like = mean if isinstance(mean, jt.Var) else std if isinstance(std, jt.Var) else None
     requested = kwargs.get("device")
+    constructor = name in {"empty", "ones", "zeros", "full", "arange", "linspace",
+                           "rand", "randn", "randint", "randperm"}
+    requested = _factory_device(requested, like=like, constructor=constructor)
     # ``torch.arange(tensor_bound)`` inherits the bound tensor's device when no
     # explicit device is supplied. This matters for CUDA scalar bounds used by
     # multimodal position-grid construction. Keep the general factory default
@@ -102,12 +105,7 @@ def _invoke_factory(name, args, kwargs):
     with tensor_frontend(context.target_namespace.Var,
                          device="cpu" if meta else requested, like=like):
         result = implementation(*args, **kwargs)
-    if meta:
-        try:
-            result._jittor_torch_meta = True
-        except (AttributeError, TypeError) as exc:
-            swallowed("torch/installers/factories.py _invoke_factory: meta mark", exc)
-    return result
+    return _mark_meta_result(result, requested)
 
 
 def arange(*args, **kwargs):

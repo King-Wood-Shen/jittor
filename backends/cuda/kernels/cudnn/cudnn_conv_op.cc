@@ -6,6 +6,7 @@
 // file 'LICENSE.txt', which is part of this source code package.
 // ***************************************************************
 #include "core/var.h"
+#include "runtime/conv_benchmark_policy.h"
 #include "cudnn_conv_op.h"
 #include "cudnn_descriptor.h"
 #include "cudnn_wrapper.h"
@@ -48,11 +49,13 @@ static inline void set_shape(Var* x, const char* f, const string& format, int a,
         shape[0], shape[1], shape[2], shape[3]));
 }
 
-static auto make_conv = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, string, string, string>("cudnn_conv");
+static auto make_conv = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv");
 
-CudnnConvOp::CudnnConvOp(Var* x, Var* w, int strideh, int stridew, int paddingh, int paddingw, int dilationh, int dilationw, int groups, string xformat, string wformat, string yformat)
+CudnnConvOp::CudnnConvOp(Var* x, Var* w, int strideh, int stridew, int paddingh, int paddingw, int dilationh, int dilationw, int groups, string xformat, string wformat, string yformat, int benchmark_policy)
     : x(x), w(w), strideh(strideh), stridew(stridew), paddingh(paddingh), paddingw(paddingw), dilationh(dilationh), dilationw(dilationw), groups(groups),
       xformat(move(xformat)), wformat(move(wformat)), yformat(move(yformat)) {
+    benchmark_policy = capture_conv_benchmark_policy(benchmark_policy);
+    this->benchmark_policy = benchmark_policy;
     cudnn_check_conv_inputs(x, w, groups);
     cudnn_check_conv_axis(strideh, paddingh, dilationh, "height");
     cudnn_check_conv_axis(stridew, paddingw, dilationw, "width");
@@ -74,7 +77,7 @@ CudnnConvOp::CudnnConvOp(Var* x, Var* w, int strideh, int stridew, int paddingh,
     if (xt || wt) {
         auto yp = make_conv(xt ? xt.ptr : x, wt ? wt.ptr : w,
             strideh, stridew, paddingh, paddingw, dilationh, dilationw,
-            groups, this->xformat, this->wformat, this->yformat);
+            groups, this->xformat, this->wformat, this->yformat, benchmark_policy);
         forward(yp);
         return;
     }
@@ -97,6 +100,7 @@ void CudnnConvOp::infer_shape() {
 }
 
 void CudnnConvOp::jit_prepare(JK& jk) {
+    jk << "«CONV_BENCHMARK_POLICY:" << benchmark_policy;
     jk << "«Tx:" << x->dtype();
     jk << "«Ty:" << y->dtype();
     jk << "«Tw:" << w->dtype();
@@ -104,8 +108,8 @@ void CudnnConvOp::jit_prepare(JK& jk) {
     jk << "«WFORMAT:" << wformat;
     jk << "«YFORMAT:" << yformat;
 }
-static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string>("cudnn_conv_backward_x");
-static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string>("cudnn_conv_backward_w");
+static auto make_backwardx = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv_backward_x");
+static auto make_backwardw = op_constructor<VarPtr, Var*, Var*, int, int, int, int, int, int, int, int, int, string, string, string, int>("cudnn_conv_backward_w");
 VarPtr CudnnConvOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     int xn, xc, xh, xw, wh, ww, wci, wco;
     // Read the spatial sizes through the layout strings ("abcd" is NCHW,
@@ -115,9 +119,9 @@ VarPtr CudnnConvOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     get_shape(x, "abcd", xformat, xn, xc, xh, xw);
     get_shape(w, "oihw", wformat, wco, wci, wh, ww);
     if (v_index == 0) {
-        return make_backwardx(w, dout, xh, xw, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat);
+        return make_backwardx(w, dout, xh, xw, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat, benchmark_policy);
     } else {
-        return make_backwardw(x, dout, wh, ww, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat);
+        return make_backwardw(x, dout, wh, ww, strideh, stridew, paddingh, paddingw, dilationh, dilationw, groups, xformat, wformat, yformat, benchmark_policy);
     }
 }
 
@@ -130,6 +134,7 @@ VarPtr CudnnConvOp::grad(Var* out, Var* dout, Var* v, int v_index) {
 EXTERN_LIB int cudnn_benchmark;
 
 void CudnnConvOp::jit_run() {
+    const int benchmark_policy = @CONV_BENCHMARK_POLICY;
     cudnnHandle_t handle_ = cudnn_bind_stream();
     auto& fwd_algo_cache = cudnn_fwd_algo_cache();
 
@@ -216,7 +221,8 @@ void CudnnConvOp::jit_run() {
             getDataType<Tx>(), getDataType<Tw>(), getDataType<Ty>(),
             dimX, strideX, dimW,
             filterFormat_@WFORMAT == CUDNN_TENSOR_NHWC,
-            dimY, strideY, padA, convstrideA, dilationA, conv_math_type);
+            dimY, strideY, padA, convstrideA, dilationA, conv_math_type, benchmark_policy);
+        LOGvv << "cudnn_conv benchmark policy=" >> benchmark_policy << "effective=" >> int(req.benchmark);
         if (cudnn_conv_backend_run(req, x->ptr<Tx>(), w->ptr<Tw>(), y->ptr<Ty>()))
             return;
     }
@@ -265,7 +271,8 @@ void CudnnConvOp::jit_run() {
     // cache below keeps it -- and stops once the cache is full, which bounds
     // the cost for a workload whose shapes never repeat. Explicit
     // benchmark=0 still forces the heuristic.
-    bool benchmark = cudnn_benchmark != 0;
+    bool benchmark = conv_benchmark_enabled(benchmark_policy, cudnn_benchmark);
+    LOGvv << "cudnn_conv benchmark policy=" >> benchmark_policy << "effective=" >> int(benchmark);
 
     // The key is a POD struct hashed as its bytes; see cudnn_conv_algo_key.h,
     // and tests/backends/cuda/test_cudnn_conv_algo_key.py for what keeps two
@@ -281,7 +288,7 @@ void CudnnConvOp::jit_run() {
         conv_compute_type, conv_math_key,
         filterFormat_@WFORMAT, groups, max_workspace_ratio,
         dimX, strideX, dimW, dimY, strideY,
-        padA, convstrideA, dilationA);
+        padA, convstrideA, dilationA, int(benchmark));
     auto iter = fwd_algo_cache.find(algo_key);
     
     if (iter!=fwd_algo_cache.end()) algo = iter->second;
