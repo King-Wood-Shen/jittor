@@ -202,6 +202,44 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
             vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], packed);
         }}"""
 
+    # Only BF16 backward changes opmath. Keep the legacy source generated for
+    # other dtypes; preserve the Native product temporary and final BF16 store.
+    grad_load = f"""
+        vload<sizeof(in0_type)*{ILP}>(vx[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        vload<sizeof(in0_type)*{ILP}>(vy[i], &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+    """
+    grad_store = f"""vload<sizeof(in0_type)*{ILP}>(
+            &z[id+(i*{tnum}+threadIdx.x)*{ILP}], vx[i]);"""
+    grad_sum = "float(vy[i][j])" if log else "float(vx[i][j]*vy[i][j])"
+    grad_value = ("vy[i][j] - in0_type(expf(vx[i][j]) * reduce_var)" if log
+                  else "vx[i][j] * (vy[i][j] - in0_type(reduce_var))")
+    if bf16_opmath:
+        grad_load = f"""
+        in0_type packed_x[{ILP}];
+        in1_type packed_y[{ILP}];
+        vload<sizeof(in0_type)*{ILP}>(packed_x, &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        vload<sizeof(in1_type)*{ILP}>(packed_y, &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        #pragma unroll
+        for (int j=0; j<{ILP}; j++) {{
+            vx[i][j] = float(packed_x[j]);
+            vy[i][j] = float(packed_y[j]);
+        }}
+        """
+        grad_store = f"""{{
+            out0_type packed[{ILP}];
+            #pragma unroll
+            for (int j=0; j<{ILP}; j++) packed[j] = out0_type(vx[i][j]);
+            vload<sizeof(out0_type)*{ILP}>(
+                &z[id+(i*{tnum}+threadIdx.x)*{ILP}], packed);
+        }}"""
+        # Native softmax first stores grad * output in BF16, then promotes
+        # that rounded temporary for the FP32 reduction and subtraction.
+        # Log-softmax has no such product temporary.
+        grad_sum = ("vy[i][j]" if log else
+                    "(vy[i][j] = float(in0_type(vy[i][j] * vx[i][j])))")
+        grad_value = ("vy[i][j] - expf(vx[i][j]) * reduce_var" if log
+                      else "vy[i][j] - vx[i][j] * reduce_var")
+
     class CodeSoftmax(jt.Function):
         def execute(self, x):
             if (length <= 2048 and dtype_name(x.dtype) in ("float32", "bfloat16")
@@ -299,17 +337,16 @@ if (bnum) {{
                 cuda_src=f"""
 __global__ void kernel(in0_type* x, in1_type* y, out0_type* z, int len) {{
     int id = blockIdx.x * len;
-    in0_type vx[{per_thread}][{ILP}];
-    in0_type vy[{per_thread}][{ILP}];
+    {work_type} vx[{per_thread}][{ILP}];
+    {work_type} vy[{per_thread}][{ILP}];
     {for_loop} {{
-        vload<sizeof(in0_type)*{ILP}>(vx[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
-        vload<sizeof(in0_type)*{ILP}>(vy[i], &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
+        {grad_load}
     }}
     float v1 = 0;
     {for_loop} 
         #pragma unroll
         for (int j=0; j<{ILP}; j++)
-            v1 += {"float(vy[i][j]);" if log else "float(vx[i][j]*vy[i][j]);"}
+            v1 += {grad_sum};
 
     typedef cub::BlockReduce<float, {tnum}> BlockReduce;
     __shared__ typename BlockReduce::TempStorage temp_storage;
@@ -322,14 +359,10 @@ __global__ void kernel(in0_type* x, in1_type* y, out0_type* z, int len) {{
     {for_loop}
         #pragma unroll
         for (int j=0; j<{ILP}; j++)
-            vx[i][j] = {
-                "vy[i][j] - in0_type(expf(vx[i][j]) * reduce_var);" if log 
-                else "vx[i][j] * (vy[i][j] - in0_type(reduce_var));"
-            }
+            vx[i][j] = {grad_value};
 
     {for_loop}
-        vload<sizeof(in0_type)*{ILP}>(&z[id+(i*{tnum}+threadIdx.x)*{ILP}],
-            vx[i]);
+        {grad_store}
 }}
 int len = in0->shape[in0->shape.size()-1];
 int bnum = in0->numel() / len;
