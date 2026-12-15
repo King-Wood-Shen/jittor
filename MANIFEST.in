@@ -704,6 +704,8 @@ include docs/results/2026-11-17-swift-loss-scale-qwen2-bounded-cuda.en.md
 include docs/results/2026-11-17-swift-loss-scale-qwen2-bounded-cuda.md
 include docs/results/2026-12-12-cuda-bf16-two-step-training.en.md
 include docs/results/2026-12-12-cuda-bf16-two-step-training.md
+include docs/results/2026-12-16-cuda-python-scalar-division.en.md
+include docs/results/2026-12-16-cuda-python-scalar-division.md
 include docs/results/index.en.md
 include docs/results/index.md
 include docs/tutorials/index.en.md

@@ -1614,7 +1614,47 @@ def _promoting_binary(self, other, opname, reflected):
     return out
 
 
+def _cuda_python_scalar_true_division(self, other):
+    """Match CUDA's CPU-scalar divisor in opmath, without changing tensor division.
+
+    ATen computes a high-precision reciprocal for a CPU scalar denominator,
+    casts it to opmath, and multiplies. A direct divide differs at FP32/FP64
+    rounding boundaries. CPU and other backends keep their own operations.
+    """
+    if type(other) not in (int, float):
+        return None
+    if type(other) is int and not -(1 << 63) <= other < (1 << 63):
+        return None  # Let the original scalar conversion report its range error.
+    import math
+    divisor = float(other)
+    if not math.isfinite(divisor) or divisor == 0:
+        return None
+    native_api = get_install_context(_owner.jt).state["tensor_native_api"]
+    own = _own_dtype_name(self, native_api)
+    if own not in ("float16", "bfloat16", "float32", "float64"):
+        return None
+    from jittor._runtime.dispatch import dispatch_context
+    if dispatch_context(self).backend != "cuda":
+        return None
+    opmath = "float64" if own == "float64" else "float32"
+    with _owner.jt.flag_scope(amp_reg=_owner.jt.amp_flags.disabled):
+        value = self if own == opmath else self.cast(opmath)
+        with _owner.jt.no_grad():
+            inverse = _owner.jt.array(1.0 / divisor, dtype=opmath).to(self.device)
+            inverse.stop_grad()
+        result = _binary_native("__mul__", value, inverse, native_api)
+        if own != opmath:
+            result = result.cast(own)
+    if not bool(self.requires_grad):
+        result.stop_grad()
+    return result
+
+
 def _true_division(self, other, opname):
+    if opname == "__truediv__":
+        result = _cuda_python_scalar_true_division(self, other)
+        if result is not None:
+            return result
     if isinstance(other, (complex, _owner.np.complexfloating)):
         other = _complex_scalar_var(other)
     if isinstance(other, _NativeVar):
@@ -1832,6 +1872,9 @@ def _tensor_rpow(self, other):
 
 
 def _tensor_truediv(self, other):
+    result = _cuda_python_scalar_true_division(self, other)
+    if result is not None:
+        return result
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 6)

@@ -419,6 +419,12 @@ def test_complete_suite_runner_owns_cpu_and_process_mode_environment(monkeypatch
     monkeypatch.setenv("JITTOR_TEST_DEVICES", "cuda")
     monkeypatch.setenv("REAL_TORCH_SITE", "/inherited/torch")
     monkeypatch.setenv("use_parallel_op_compiler", "1")
+    runtime = tmp_path / "explicit-torch-runtime"
+    shim_site = runtime / "site-packages"
+    monkeypatch.setenv("JITTOR_TORCH_RUNTIME_ROOT", str(runtime))
+    monkeypatch.setenv("JITTOR_TORCH_PROJECT_ROOT", str(tmp_path / "torch-project"))
+    monkeypatch.setenv("JITTOR_TORCH_INDEPENDENT", "1")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(shim_site), "/unrelated-package"]))
 
     native = module._session_environment("native")
     torch = module._session_environment("torch")
@@ -437,6 +443,13 @@ def test_complete_suite_runner_owns_cpu_and_process_mode_environment(monkeypatch
     assert serial["use_parallel_op_compiler"] == "0"
     assert native["JITTOR_TORCH_SHIM"] == "0"
     assert torch["JITTOR_TORCH_SHIM"] == "1"
+    for name in ("JITTOR_TORCH_RUNTIME_ROOT", "JITTOR_TORCH_PROJECT_ROOT",
+                 "JITTOR_TORCH_INDEPENDENT"):
+        assert name not in native
+        assert name in torch
+    assert str(shim_site) not in native["PYTHONPATH"].split(os.pathsep)
+    assert str(shim_site) in torch["PYTHONPATH"].split(os.pathsep)
+    assert "/unrelated-package" in native["PYTHONPATH"].split(os.pathsep)
     assert native["JITTOR_HOME"] != torch["JITTOR_HOME"]
     assert native["TMPDIR"] != torch["TMPDIR"]
 

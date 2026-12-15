@@ -13,6 +13,7 @@
 ```{toctree}
 :maxdepth: 1
 
+2026-12-16-cuda-python-scalar-division
 2026-12-12-cuda-bf16-two-step-training
 2026-11-17-swift-loss-scale-qwen2-bounded-cuda
 2026-11-17-fused-adamw-fa124-mixed-dtype-cuda
