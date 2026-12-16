@@ -135,7 +135,7 @@ def test_official_flash_uses_native_score_and_normalization_rounding(monkeypatch
     _, cuda = functions["_official_flags"]()
     assert "-DUNFUSE_FMA" in cuda
     assert "--prec-div=true" in cuda
-    assert cuda.index("--prec-div=true") > cuda.index("--use_fast_math")
+    assert "--use_fast_math" not in cuda
 
 
 def test_official_flash_math_policy_separates_both_binary_and_import_identities(monkeypatch, tmp_path):
