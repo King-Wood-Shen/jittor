@@ -177,12 +177,38 @@ def _to_int_list(cu_seqlens):
     return [vals[i + 1] - vals[i] for i in range(len(vals) - 1)]
 
 
-def _sdpa_segment(q, k, v, causal, softmax_scale, dropout_p):
+def _flash_attention_mask(query_length, key_length, causal, window_size, device):
+    """Translate FA2's bottom-right coordinates to a standard SDPA keep-mask.
+
+    FA2 >= 2.1 aligns query row i to key i + Lk - Lq. A -1 window
+    endpoint is unbounded; causal further clips the right endpoint to that
+    aligned key. Keep this translation here, not in standard SDPA semantics.
+    """
+    left, right = window_size
+    if left == -1 and right == -1:
+        if not causal:
+            return None, False
+        if query_length == key_length:
+            return None, True
+    rows = torch.arange(query_length, device=device).reshape(-1, 1)
+    keys = torch.arange(key_length, device=device).reshape(1, -1)
+    aligned = rows + key_length - query_length
+    keep = torch.ones((query_length, key_length), dtype=torch.bool, device=device)
+    if causal:
+        keep = keep & (keys <= aligned)
+    if left >= 0:
+        keep = keep & (keys >= aligned - left)
+    if right >= 0:
+        keep = keep & (keys <= aligned + right)
+    return keep, False
+
+
+def _sdpa_segment(q, k, v, causal, softmax_scale, dropout_p, window_size=(-1, -1)):
     """q [Lq,H,Cq], k [Lk,H,C], v [Lk,H,Cv] -> [Lq,H,Cv] via one SDPA call.
 
     Treats the single segment as a batch of 1; SDPA wants [B,H,L,E]."""
-    if q.shape[0] == 0:
-        return torch.zeros((0, q.shape[1], v.shape[2]), dtype=q.dtype, device=q.device)
+    if q.shape[0] == 0 or k.shape[0] == 0:
+        return torch.zeros((q.shape[0], q.shape[1], v.shape[2]), dtype=q.dtype, device=q.device)
     # flash-attn accepts grouped-query attention: q may have more heads than
     # k/v, with each KV head shared by an integral group of query heads.
     if q.shape[1] != k.shape[1]:
@@ -194,14 +220,16 @@ def _sdpa_segment(q, k, v, causal, softmax_scale, dropout_p):
     qh = q.permute(1, 0, 2).unsqueeze(0)   # [1,H,Lq,Cq]
     kh = k.permute(1, 0, 2).unsqueeze(0)   # [1,H,Lk,C]
     vh = v.permute(1, 0, 2).unsqueeze(0)   # [1,H,Lk,Cv]
+    mask, sdpa_causal = _flash_attention_mask(
+        q.shape[0], k.shape[0], causal, window_size, q.device)
     oh = F.scaled_dot_product_attention(
-        qh, kh, vh, dropout_p=dropout_p,
-        is_causal=bool(causal), scale=softmax_scale)
+        qh, kh, vh, attn_mask=mask, dropout_p=dropout_p,
+        is_causal=sdpa_causal, scale=softmax_scale)
     return oh.squeeze(0).permute(1, 0, 2)  # [Lq,H,Cv]
 
 
 def _varlen_core(q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale,
-                 dropout_p):
+                 dropout_p, window_size=(-1, -1)):
     """Per-segment SDPA over packed [total,H,C] var-len tensors -> [total,H,Cv]."""
     q_seqlen = _to_int_list(cu_seqlens_q)
     kv_seqlen = _to_int_list(cu_seqlens_k)
@@ -212,7 +240,7 @@ def _varlen_core(q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale,
     for ql, kl in zip(q_seqlen, kv_seqlen):
         outs.append(_sdpa_segment(
             q[qs:qs + ql], k[ks:ks + kl], v[ks:ks + kl], causal,
-            softmax_scale, dropout_p))
+            softmax_scale, dropout_p, window_size))
         qs += ql
         ks += kl
     if not outs:
@@ -225,55 +253,58 @@ def _varlen_core(q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale,
 def flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_k,
                            max_seqlen_q, max_seqlen_k,
                            dropout_p=0.0, softmax_scale=None, causal=False,
-                           *args, **kwargs):
+                           window_size=(-1, -1), *args, **kwargs):
     """q,k,v: [total, H, C]; cu_seqlens_*: [B+1] int32. -> [total, H, Cv]."""
     out = _call_native(
         "flash_attn_varlen_func", q, k, v, cu_seqlens_q, cu_seqlens_k,
         max_seqlen_q, max_seqlen_k, dropout_p, softmax_scale, causal,
-        *args, **kwargs)
+        window_size, *args, **kwargs)
     if out is not None:
         return out
     return _varlen_core(
-        q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale, dropout_p)
+        q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale, dropout_p, window_size)
 
 
 def flash_attn_varlen_qkvpacked_func(qkv, cu_seqlens, max_seqlen,
                                      dropout_p=0.0, softmax_scale=None,
-                                     causal=False, *args, **kwargs):
+                                     causal=False, window_size=(-1, -1), *args, **kwargs):
     """qkv: [total, 3, H, C]; cu_seqlens: [B+1] int32. -> [total, H, C]."""
     out = _call_native(
         "flash_attn_varlen_qkvpacked_func", qkv, cu_seqlens, max_seqlen,
-        dropout_p, softmax_scale, causal, *args, **kwargs)
+        dropout_p, softmax_scale, causal, window_size, *args, **kwargs)
     if out is not None:
         return out
     q = qkv[:, 0]
     k = qkv[:, 1]
     v = qkv[:, 2]
     return _varlen_core(
-        q, k, v, cu_seqlens, cu_seqlens, causal, softmax_scale, dropout_p)
+        q, k, v, cu_seqlens, cu_seqlens, causal, softmax_scale, dropout_p, window_size)
 
 
 def flash_attn_varlen_kvpacked_func(q, kv, cu_seqlens_q, cu_seqlens_k,
                                     max_seqlen_q, max_seqlen_k,
                                     dropout_p=0.0, softmax_scale=None,
-                                    causal=False, *args, **kwargs):
+                                    causal=False, window_size=(-1, -1), *args, **kwargs):
     """q: [total_q, H, C]; kv: [total_kv, 2, H, C]. -> [total_q, H, Cv]."""
     out = _call_native(
         "flash_attn_varlen_kvpacked_func", q, kv, cu_seqlens_q,
         cu_seqlens_k, max_seqlen_q, max_seqlen_k, dropout_p,
-        softmax_scale, causal, *args, **kwargs)
+        softmax_scale, causal, window_size, *args, **kwargs)
     if out is not None:
         return out
     k = kv[:, 0]
     v = kv[:, 1]
     return _varlen_core(
-        q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale, dropout_p)
+        q, k, v, cu_seqlens_q, cu_seqlens_k, causal, softmax_scale, dropout_p, window_size)
 
 
 # ------------------------------------------------------------------ dense API
 
-def _dense_core(q, k, v, causal, softmax_scale, dropout_p):
+def _dense_core(q, k, v, causal, softmax_scale, dropout_p, window_size=(-1, -1)):
     """q,k,v: [B, L*, H, C] -> [B, Lq, H, Cv] via batched SDPA."""
+    if q.shape[1] == 0 or k.shape[1] == 0:
+        return torch.zeros((q.shape[0], q.shape[1], q.shape[2], v.shape[3]),
+                           dtype=q.dtype, device=q.device)
     # FlashAttention shares each KV head across an integral group of query
     # heads.  Match the varlen fallback before calling the shim's SDPA, whose
     # default mode requires matching head counts.
@@ -288,45 +319,47 @@ def _dense_core(q, k, v, causal, softmax_scale, dropout_p):
     qh = q.permute(0, 2, 1, 3)             # [B,H,Lq,Cq]
     kh = k.permute(0, 2, 1, 3)             # [B,H,Lk,C]
     vh = v.permute(0, 2, 1, 3)             # [B,H,Lk,Cv]
+    mask, sdpa_causal = _flash_attention_mask(
+        q.shape[1], k.shape[1], causal, window_size, q.device)
     oh = F.scaled_dot_product_attention(
-        qh, kh, vh, dropout_p=dropout_p,
-        is_causal=bool(causal), scale=softmax_scale)
+        qh, kh, vh, attn_mask=mask, dropout_p=dropout_p,
+        is_causal=sdpa_causal, scale=softmax_scale)
     return oh.permute(0, 2, 1, 3)          # [B,Lq,H,Cv]
 
 
 def flash_attn_func(q, k, v, dropout_p=0.0, softmax_scale=None, causal=False,
-                    *args, **kwargs):
+                    window_size=(-1, -1), *args, **kwargs):
     """q,k,v: [B, L, H, C]. -> [B, L, H, Cv]."""
     out = _call_native(
         "flash_attn_func", q, k, v, dropout_p, softmax_scale, causal,
-        *args, **kwargs)
+        window_size, *args, **kwargs)
     if out is not None:
         return out
-    return _dense_core(q, k, v, causal, softmax_scale, dropout_p)
+    return _dense_core(q, k, v, causal, softmax_scale, dropout_p, window_size)
 
 
 def flash_attn_qkvpacked_func(qkv, dropout_p=0.0, softmax_scale=None,
-                              causal=False, *args, **kwargs):
+                              causal=False, window_size=(-1, -1), *args, **kwargs):
     """qkv: [B, L, 3, H, C]. -> [B, L, H, C]."""
     out = _call_native(
         "flash_attn_qkvpacked_func", qkv, dropout_p, softmax_scale,
-        causal, *args, **kwargs)
+        causal, window_size, *args, **kwargs)
     if out is not None:
         return out
     q = qkv[:, :, 0]
     k = qkv[:, :, 1]
     v = qkv[:, :, 2]
-    return _dense_core(q, k, v, causal, softmax_scale, dropout_p)
+    return _dense_core(q, k, v, causal, softmax_scale, dropout_p, window_size)
 
 
 def flash_attn_kvpacked_func(q, kv, dropout_p=0.0, softmax_scale=None,
-                             causal=False, *args, **kwargs):
+                             causal=False, window_size=(-1, -1), *args, **kwargs):
     """q: [B, Lq, H, C]; kv: [B, Lkv, 2, H, C]. -> [B, Lq, H, Cv]."""
     out = _call_native(
         "flash_attn_kvpacked_func", q, kv, dropout_p, softmax_scale,
-        causal, *args, **kwargs)
+        causal, window_size, *args, **kwargs)
     if out is not None:
         return out
     k = kv[:, :, 0]
     v = kv[:, :, 1]
-    return _dense_core(q, k, v, causal, softmax_scale, dropout_p)
+    return _dense_core(q, k, v, causal, softmax_scale, dropout_p, window_size)

@@ -78,6 +78,9 @@ def _build(frontend):
             raise RuntimeError("building cuDNN attention failed:\n%s\n%s"
                                % (" ".join(command), done.stderr[-4000:]))
         os.replace(partial, target)
+    # Newer frontend headers leave direct NVRTC symbols in the helper. Older
+    # frontends need no NVRTC, so absence alone must not impose a new dependency.
+    compiler.preload_cuda_library("nvrtc", required=False)
     return ctypes.CDLL(target, mode=ctypes.RTLD_GLOBAL)
 
 
