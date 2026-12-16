@@ -1,5 +1,6 @@
 """Complete legacy CPU RNG decoding during CUDA checkpoint recovery."""
 import unittest
+import jittor as jt
 import numpy as np
 import torch
 
@@ -11,6 +12,9 @@ class TestLegacyCPURNGState(unittest.TestCase):
         for seed in (317, -1):
             with self.subTest(seed=seed):
                 torch.manual_seed(seed)
+                # Derive the old frame from a real legacy owner. Torch's new
+                # explicit MT seed mode must not be mislabeled as JTCPU1.
+                jt.core.rng_manual_seed("cpu", seed & ((1 << 64) - 1), cpu_engine="native")
                 torch.rand(13, device="cpu").numpy()
                 torch.randn(7, device="cpu").numpy()
                 state = torch.get_rng_state()

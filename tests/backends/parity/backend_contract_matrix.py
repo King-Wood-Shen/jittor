@@ -382,6 +382,41 @@ def _probe_random(jt_):
     ], dtype="float32")
 
 
+
+def _probe_cpu_randperm(jt_):
+    # A real CPU-only MT draw, checked against the independent Native fixture.
+    # Keep this owner local: taking a registry snapshot must not advance the
+    # caller's default RNG. This does not declare CUDA randperm equivalence.
+    import hashlib
+    import json
+    from pathlib import Path
+    import numpy as np
+
+    fixture = Path(__file__).resolve().parents[2] / "ops" / "fixtures" / "cpu_mt_native_permutations.json"
+    reference = json.loads(fixture.read_text())
+    sample = next(row for row in reference["samples"]
+                  if row["seed"] == 42 and row["n"] == 19)
+    default_before = jt_.core.rng_state("cpu")
+    generator = jt_.Generator("cpu", "mt19937").manual_seed(42)
+    assert generator.cpu_engine == "mt19937"
+    before = generator.get_state()
+    first = jt_.randperm(19, generator=generator, algorithm="fisher_yates").numpy()
+    after_first = generator.get_state()
+    second = jt_.randperm(19, generator=generator, algorithm="fisher_yates").numpy()
+    after_second = generator.get_state()
+    assert before != after_first != after_second, "CPU MT owner did not advance per draw"
+    for values, key in ((first, "first_SHA256"), (second, "second_SHA256")):
+        assert values.shape == (19,) and values.dtype == np.dtype("int64")
+        np.testing.assert_array_equal(np.sort(values), np.arange(19, dtype="int64"))
+        digest = hashlib.sha256(np.asarray(values, dtype="<i8").tobytes()).hexdigest()
+        assert digest == sample[key], "CPU MT permutation differs from independent Native fixture"
+    generator.set_state(after_first)
+    replay = jt_.randperm(19, generator=generator, algorithm="fisher_yates").numpy()
+    np.testing.assert_array_equal(replay, second)
+    assert jt_.core.rng_state("cpu") == default_before, "probe advanced the default CPU owner"
+    return np.concatenate((first, second))
+
+
 def _probe_matmul(jt_):
     a = jt_.array(_fixed((16, 24)))
     b = jt_.array(_fixed((24, 12), 5.0))
@@ -473,6 +508,7 @@ PROBES = {
     "mkl_conv_backward_w": _probe_conv2d_backward,
     "curand_random": _probe_random,
     "random": _probe_random,
+    "cpu_randperm": _probe_cpu_randperm,
     "cub_where": _probe_where,
     "where": _probe_where,
     "device_copy": _probe_device_copy,
@@ -514,6 +550,15 @@ PROBES = {
 TEST_COMPILED_OPS = frozenset({"my_cuda", "no_cuda"})
 
 UNPROBED_REASONS = {
+    # The value contract includes the CUDA owner's reservation and launch
+    # alignment, not just Bernoulli statistics. The dedicated contract gate
+    # checks it against Native references; this matrix has no same-protocol
+    # declared CPU owner and does not certify those CUDA numbers.
+    "curand_dropout_keep": "CUDA Philox call-order reservation, launch alignment and RNG state "
+                           "have no declared same-protocol CPU owner for a cross-backend "
+                           "single-value oracle; covered separately by "
+                           "compat/tests/torch/test_cuda_dropout_philox.py and the original-activation "
+                           "Native-reference controls (including gradients/counters)",
     # Multi-rank: a single-process matrix cannot form a communicator, and the
     # collectives have their own launcher-based gate (`nox -s mpi` / `nccl`).
     "mpi_all_reduce": "needs an MPI communicator; covered by the mpi/nccl gates",

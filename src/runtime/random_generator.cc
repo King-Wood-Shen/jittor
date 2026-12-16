@@ -5,6 +5,7 @@
 // ***************************************************************
 #include <sstream>
 #include <chrono>
+#include <cstring>
 #include "runtime/random_generator.h"
 #include "runtime/rng_state.h"
 
@@ -14,12 +15,29 @@ namespace jittor {
 // curand host-generator offset, which cannot be replayed on this stream.
 static const char* const kCudaStreamTag = "philox";
 
-RandomGeneratorState::RandomGeneratorState(int64 seed, int device_id)
-    : seed_(seed), device_id(device_id), cpu_engine(seed) {}
+RandomGeneratorState::RandomGeneratorState(int64 seed, int device_id, const string& kind)
+    : seed_(seed), device_id(device_id), cpu_engine(seed) {
+    USER_CHECK(kind == "native" || kind == "mt19937") << "Unknown CPU RNG engine" << kind;
+    USER_CHECK(kind == "native" || device_id < 0)
+        << "MT19937 is a CPU-only generator engine";
+    if (kind == "mt19937") cpu_mt.reset(new std::mt19937((uint32)seed));
+}
 
-void RandomGeneratorState::set_seed(int64 seed) {
+void RandomGeneratorState::set_seed(int64 seed, const string& kind) {
+    USER_CHECK(kind.empty() || kind == "native" || kind == "mt19937")
+        << "Unknown CPU RNG engine";
+    USER_CHECK(kind != "mt19937" || device_id < 0)
+        << "MT19937 is a CPU-only generator engine";
+    std::lock_guard<std::mutex> guard(cpu_mutex);
+    const bool use_mt = kind.empty() ? bool(cpu_mt) : kind == "mt19937";
+    if (use_mt) {
+        if (!cpu_mt) cpu_mt.reset(new std::mt19937((uint32)seed));
+        else cpu_mt->seed((uint32)seed);
+    } else {
+        cpu_engine.seed((uint64)seed);
+        cpu_mt.reset();
+    }
     seed_ = seed;
-    cpu_engine.seed((uint64)seed);
     cuda_offset = 0;
 }
 
@@ -32,22 +50,33 @@ int64 RandomGeneratorState::reserve_cuda(int64 raw_count) {
 }
 
 string RandomGeneratorState::get_state() {
+    std::lock_guard<std::mutex> guard(cpu_mutex);
     std::ostringstream oss;
+    if (cpu_mt) {
+        return encode_cpu_mt_rng_state((uint64)seed_, *cpu_mt);
+    }
     oss << seed_ << ' ' << device_id << ' ' << cuda_offset << ' '
         << kCudaStreamTag << ' ' << cpu_engine;
     return oss.str();
 }
 
 void RandomGeneratorState::set_state(const string& s) {
-    if (s.compare(0, 12, "JITTOR_RNG_1") == 0) {
+    std::istringstream header(s);
+    string frame;
+    header >> frame;
+    if (frame == "JITTOR_CPU_MT19937_1" || frame == "JITTOR_RNG_1" || frame == "JTCPU1") {
         USER_CHECK(device_id < 0)
             << "Generator.set_state(): the state belongs to cpu but this generator is on cuda";
-        uint64 seed;
-        std::default_random_engine engine;
-        decode_cpu_rng_state(s, seed, engine);
-        seed_ = (int64)seed;
+        const auto snapshot = decode_cpu_rng_snapshot(s);
+        auto mt = snapshot.is_mt ? std::unique_ptr<std::mt19937>(new std::mt19937(snapshot.mt_engine)) : nullptr;
+        int64 restored_seed;
+        static_assert(sizeof(restored_seed) == sizeof(snapshot.seed), "seed width mismatch");
+        std::memcpy(&restored_seed, &snapshot.seed, sizeof(restored_seed));
+        std::lock_guard<std::mutex> guard(cpu_mutex);
+        seed_ = restored_seed;
         cuda_offset = 0;
-        cpu_engine = engine;
+        cpu_engine = snapshot.engine;
+        cpu_mt = std::move(mt);
         return;
     }
     std::istringstream iss(s);
@@ -86,9 +115,13 @@ void RandomGeneratorState::set_state(const string& s) {
         << (new_device < 0 ? string("cpu") : "cuda:" + std::to_string(new_device))
         << "but this generator is on"
         << (device_id < 0 ? string("cpu") : "cuda:" + std::to_string(device_id));
+    USER_CHECK(new_device >= 0 || new_offset == 0)
+        << "Generator.set_state(): CPU stream has no CUDA offset";
+    std::lock_guard<std::mutex> guard(cpu_mutex);
     seed_ = new_seed;
     cuda_offset = new_offset;
     cpu_engine = new_engine;
+    cpu_mt.reset();
 }
 
 static int parse_device(const string& device) {
@@ -113,23 +146,24 @@ static int64 fresh_seed() {
     return (int64)(a ^ b ^ (a << 21) ^ (b >> 13));
 }
 
-RandomGenerator::RandomGenerator(const string& device) : device_str(device) {
+RandomGenerator::RandomGenerator(const string& device, const string& cpu_engine) : device_str(device) {
     int device_id = parse_device(device);
-    state = std::make_shared<RandomGeneratorState>(fresh_seed(), device_id);
+    state = std::make_shared<RandomGeneratorState>(fresh_seed(), device_id, cpu_engine);
 }
 
-RandomGenerator* RandomGenerator::manual_seed(int64 seed) {
-    state->set_seed(seed);
+RandomGenerator* RandomGenerator::manual_seed(int64 seed, const string& cpu_engine) {
+    state->set_seed(seed, cpu_engine);
     return this;
 }
 
-int64 RandomGenerator::reseed() {
+int64 RandomGenerator::reseed(const string& cpu_engine) {
     int64 s = fresh_seed();
-    state->set_seed(s);
+    state->set_seed(s, cpu_engine);
     return s;
 }
 
 int64 RandomGenerator::initial_seed() {
+    std::lock_guard<std::mutex> guard(state->cpu_mutex);
     return state->seed_;
 }
 
@@ -140,6 +174,8 @@ string RandomGenerator::get_state() {
 string RandomGenerator::get_cpu_rng_state() {
     USER_CHECK(state->device_id < 0 && state->cuda_offset == 0)
         << "CPU RNG snapshot requires a CPU-only generator stream";
+    std::lock_guard<std::mutex> guard(state->cpu_mutex);
+    if (state->cpu_mt) return encode_cpu_mt_rng_state((uint64)state->seed_, *state->cpu_mt);
     return encode_cpu_rng_state((uint64)state->seed_, state->cpu_engine);
 }
 
@@ -150,6 +186,11 @@ RandomGenerator* RandomGenerator::set_state(const string& s) {
 
 string RandomGenerator::get_device() {
     return device_str;
+}
+
+string RandomGenerator::get_cpu_engine() {
+    std::lock_guard<std::mutex> guard(state->cpu_mutex);
+    return state->cpu_mt ? "mt19937" : "native";
 }
 
 } // jittor

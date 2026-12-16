@@ -1,0 +1,176 @@
+{
+  "oracle": "independent PyTorch2.13.0 CPU Generator",
+  "upstream": "cf30153c4c131c8164ee7798e5022d810682e2cb",
+  "source_receipt_SHA256": "e495ed765a6aac4db6f1c7e6db269b513669244e716bb8139174dedd34b46fd0",
+  "scope": "explicit CPU MT, two consecutive small-branch permutations; no general RNG/CUDA assertion",
+  "samples": [
+    {
+      "seed": 0,
+      "n": 0,
+      "first_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "second_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "seed": 0,
+      "n": 1,
+      "first_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+      "second_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    {
+      "seed": 0,
+      "n": 2,
+      "first_SHA256": "9d34149fbd1fe777eb238799054c8cbfbce372255f219f8740838def9bfd02db",
+      "second_SHA256": "4cbbd8ca5215b8d161aec181a74b694f4e24b001d5b081dc0030ed797a8973e0"
+    },
+    {
+      "seed": 0,
+      "n": 19,
+      "first_SHA256": "2f41fb8e36badb556c9c3c3211ab699a22c71a763458ee0d3ecdbf27707aff5f",
+      "second_SHA256": "ebee532701dd7ec4c3d6fde0fed539571f0b8f41b2dc2c130baffdf62e7aab03"
+    },
+    {
+      "seed": 0,
+      "n": 257,
+      "first_SHA256": "d1396478196ffb6fc54641f2c2719e56ac93bbbba22034dfb818b12e8e06cc8e",
+      "second_SHA256": "e43f9bdfd2b84df9c67ff016ebb3ed9623f4540dade43bc2ddbfbb1fa6266367"
+    },
+    {
+      "seed": 0,
+      "n": 1025,
+      "first_SHA256": "06d4f3ea209e7d4ff08e98efe80650fc04a7d3a9536f415532167473fe757cf7",
+      "second_SHA256": "770826208eaf02f84dcc73a3129ba5362606c5a6a59121b533885115e6d61699"
+    },
+    {
+      "seed": 0,
+      "n": 65537,
+      "first_SHA256": "8984b9657ea59e09acad2a5d253ebc75076e1e4dad0e8f8d95c51df9d1e789b3",
+      "second_SHA256": "420d681835f149332bd3343188816d29efdda1517624a0c3fd6cf9cb0389ba33"
+    },
+    {
+      "seed": 42,
+      "n": 0,
+      "first_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "second_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "seed": 42,
+      "n": 1,
+      "first_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+      "second_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    {
+      "seed": 42,
+      "n": 2,
+      "first_SHA256": "9d34149fbd1fe777eb238799054c8cbfbce372255f219f8740838def9bfd02db",
+      "second_SHA256": "4cbbd8ca5215b8d161aec181a74b694f4e24b001d5b081dc0030ed797a8973e0"
+    },
+    {
+      "seed": 42,
+      "n": 19,
+      "first_SHA256": "b3993f4f19ab110dce1f7d9cd080130a37e1db07d78e351d58af22fc99d68ac7",
+      "second_SHA256": "5c5d05fc5c9d661fb4e337b24635945021eda09676281ae4a389979102beddd9"
+    },
+    {
+      "seed": 42,
+      "n": 257,
+      "first_SHA256": "df538e01467dbbf5565dea79560340dff0cee2d5fbbe381bd6b96a7698252ba3",
+      "second_SHA256": "82b8921e1219b0b8cf83e1735269931684aafe0277f8d1bb47ef0351c8aa5096"
+    },
+    {
+      "seed": 42,
+      "n": 1025,
+      "first_SHA256": "5338d2d25fec971abf2adfab995e029c61180ca2dc537657b3bea7b6e11df4ec",
+      "second_SHA256": "2c5b284f32929ed8d161aeff304f41d338d440534f95ab2cea1358e9aefb4910"
+    },
+    {
+      "seed": 42,
+      "n": 65537,
+      "first_SHA256": "880cc49c6504916187cc2c573c9ef78be89a6215d5f9706bc210d6f5e0a0c0a9",
+      "second_SHA256": "da27e1a1fa0cb3fd128c8752eb6dbf23ca5d5ace62d0675b6395c3874fe98247"
+    },
+    {
+      "seed": 4294967338,
+      "n": 0,
+      "first_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "second_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "seed": 4294967338,
+      "n": 1,
+      "first_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+      "second_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    {
+      "seed": 4294967338,
+      "n": 2,
+      "first_SHA256": "9d34149fbd1fe777eb238799054c8cbfbce372255f219f8740838def9bfd02db",
+      "second_SHA256": "4cbbd8ca5215b8d161aec181a74b694f4e24b001d5b081dc0030ed797a8973e0"
+    },
+    {
+      "seed": 4294967338,
+      "n": 19,
+      "first_SHA256": "b3993f4f19ab110dce1f7d9cd080130a37e1db07d78e351d58af22fc99d68ac7",
+      "second_SHA256": "5c5d05fc5c9d661fb4e337b24635945021eda09676281ae4a389979102beddd9"
+    },
+    {
+      "seed": 4294967338,
+      "n": 257,
+      "first_SHA256": "df538e01467dbbf5565dea79560340dff0cee2d5fbbe381bd6b96a7698252ba3",
+      "second_SHA256": "82b8921e1219b0b8cf83e1735269931684aafe0277f8d1bb47ef0351c8aa5096"
+    },
+    {
+      "seed": 4294967338,
+      "n": 1025,
+      "first_SHA256": "5338d2d25fec971abf2adfab995e029c61180ca2dc537657b3bea7b6e11df4ec",
+      "second_SHA256": "2c5b284f32929ed8d161aeff304f41d338d440534f95ab2cea1358e9aefb4910"
+    },
+    {
+      "seed": 4294967338,
+      "n": 65537,
+      "first_SHA256": "880cc49c6504916187cc2c573c9ef78be89a6215d5f9706bc210d6f5e0a0c0a9",
+      "second_SHA256": "da27e1a1fa0cb3fd128c8752eb6dbf23ca5d5ace62d0675b6395c3874fe98247"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 0,
+      "first_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "second_SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 1,
+      "first_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+      "second_SHA256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 2,
+      "first_SHA256": "4cbbd8ca5215b8d161aec181a74b694f4e24b001d5b081dc0030ed797a8973e0",
+      "second_SHA256": "9d34149fbd1fe777eb238799054c8cbfbce372255f219f8740838def9bfd02db"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 19,
+      "first_SHA256": "46317aec003b1b534fad048382d7d027204c65dee7fc071d536ea84f68dc4f28",
+      "second_SHA256": "29b26579ccabe301969f10cd34cd87921d229db52b11d3b791e54076ebf1afb8"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 257,
+      "first_SHA256": "298e2f745db7b021492720fca47767fcd0f5e64aa7ac677cf2c14c1e3db61f06",
+      "second_SHA256": "a954dc76025270f1bb46daea0fbeb39541d6dd62308a3a7d465dbaa2b710ec07"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 1025,
+      "first_SHA256": "efdc14f2cb359b68d42ff2de50e0c920917c93cbf71828e88949228dadcd383e",
+      "second_SHA256": "7c9dd85844b6bea1f035e176519a8480ea6bad12c810a936ef100e1990586424"
+    },
+    {
+      "seed": 18446744073709551615,
+      "n": 65537,
+      "first_SHA256": "e54528082b3e277d97aeddae8cbe4d519db7d5d588c5d877aab51db730c79d38",
+      "second_SHA256": "6e78dcf2d2bb86c8d8c2cd22a46be3689aefba2959b5ecb608f2627c79a4843a"
+    }
+  ]
+}

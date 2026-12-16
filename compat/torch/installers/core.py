@@ -410,14 +410,14 @@ def _manual_seed(s):
     value = _normalize_seed(s)
     # One physical owner resets CPU, accelerator defaults and callbacks. This
     # never calls the convenience API that also reseeds Python and NumPy.
-    jt.core._set_seed64(value)
+    jt.core._set_seed64(value, cpu_engine="mt19937")
     ctx.state["core_misc"]["seed"] = value
     return ctx.target_namespace.default_generator
 
 
 def _manual_seed_cpu(s):
     value = _normalize_seed(s, integer=True)
-    jt.core.rng_manual_seed("cpu", value)
+    jt.core.rng_manual_seed("cpu", value, cpu_engine="mt19937")
     _misc_context().state["core_misc"]["seed"] = value
 
 

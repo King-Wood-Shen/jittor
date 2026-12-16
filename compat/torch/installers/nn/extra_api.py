@@ -1,5 +1,6 @@
 """Module-owned Torch neural-network implementations and layer templates."""
 import collections.abc as _collections_abc
+import math as _math
 import jittor as jt
 from jittor import nn
 import jittor as _jt
@@ -778,12 +779,26 @@ def _upsample(input, size=None, scale_factor=None, mode="nearest",
 
 def linear_init(self, in_features, out_features, bias=True,
                 device=None, dtype=None):
-    _context = get_install_context(jt)
-    _torch_target = _context.target_namespace
-    native_linear_init = _context.state["nn_extra_native"]['native_linear_init']
-    native_linear_init(self, in_features, out_features, bias)
-    target_dtype = dtype if dtype is not None else _torch_target.get_default_dtype()
-    self.to(device=device, dtype=target_dtype)
+    """Allocate before reset so registered meta parameters never draw RNG."""
+    context = get_install_context(jt)
+    target = context.target_namespace
+    target.nn.Module.__init__(self)
+    self.in_features = in_features
+    self.out_features = out_features
+    self.register_parameter("weight", target.nn.Parameter(target.empty(
+        (out_features, in_features), device=device, dtype=dtype)))
+    self.register_parameter("bias", target.nn.Parameter(target.empty(
+        out_features, device=device, dtype=dtype)) if bias else None)
+    self.reset_parameters()
+
+
+def linear_reset_parameters(self):
+    target = get_install_context(jt).target_namespace
+    target.nn.init.kaiming_uniform_(self.weight, a=_math.sqrt(5))
+    if self.bias is not None:
+        fan_in, _ = target.nn.init._calculate_fan_in_and_fan_out(self.weight)
+        bound = 1 / _math.sqrt(fan_in) if fan_in > 0 else 0
+        target.nn.init.uniform_(self.bias, -bound, bound)
 
 
 def conv1d_init(self, *args, device=None, dtype=None, **kwargs):
@@ -833,20 +848,47 @@ def embedding_init(self, num_embeddings, embedding_dim, padding_idx=None,
                    max_norm=None, norm_type=2.0,
                    scale_grad_by_freq=False, sparse=False,
                    _weight=None, _freeze=False, device=None, dtype=None):
-    _context = get_install_context(jt)
-    _torch_target = _context.target_namespace
-    native_embedding_init = _context.state["nn_extra_native"]['native_embedding_init']
-    target_dtype = dtype if dtype is not None else _torch_target.get_default_dtype()
-    native_embedding_init(
-        self, num_embeddings, embedding_dim, padding_idx,
-        _dtype_to_str(target_dtype), max_norm, norm_type,
-        scale_grad_by_freq, sparse, _weight, _freeze, device,
-    )
-    self.to(device=device, dtype=target_dtype)
+    target = get_install_context(jt).target_namespace
+    target.nn.Module.__init__(self)
+    self.num_embeddings = num_embeddings
+    self.embedding_dim = embedding_dim
+    if padding_idx is not None:
+        if padding_idx > 0:
+            assert padding_idx < num_embeddings, "Padding_idx must be within num_embeddings"
+        elif padding_idx < 0:
+            assert padding_idx >= -num_embeddings, "Padding_idx must be within num_embeddings"
+            padding_idx = num_embeddings + padding_idx
+    self.padding_idx = padding_idx
+    self.max_norm = max_norm
+    self.norm_type = norm_type
+    self.scale_grad_by_freq = scale_grad_by_freq
+    self.sparse = sparse
+    if _weight is None:
+        weight = target.empty((num_embeddings, embedding_dim), device=device, dtype=dtype)
+    else:
+        assert tuple(_weight.shape) == (num_embeddings, embedding_dim), "Shape of weight does not match num_embeddings and embedding_dim"
+        weight = _weight
+    self.register_parameter("weight", target.nn.Parameter(weight, requires_grad=not _freeze))
+    if _weight is None:
+        self.reset_parameters()
+
+
+def embedding_reset_parameters(self):
+    target = get_install_context(jt).target_namespace
+    target.nn.init.normal_(self.weight)
+    self._fill_padding_idx_with_zero()
+
+
+def embedding_fill_padding(self):
+    if self.padding_idx is not None and not self.weight.is_meta:
+        target = get_install_context(jt).target_namespace
+        with target.no_grad():
+            self.weight[self.padding_idx] = 0
 
 
 
 def _dropout_init(self, p=0.5, inplace=False, *a, **k):
+    self.inplace = bool(inplace)
     initializers = get_install_context(jt).state["nn_extra_native"]["dropout_initializers"]
     for base in type(self).__mro__:
         if base in initializers:

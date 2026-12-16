@@ -67,14 +67,41 @@ def linspace(start, end, steps):
     return res
 
 
-def randperm(n, dtype="int64", generator=None):
+def randperm(n, dtype="int64", generator=None, algorithm="sort"):
     ''' A random permutation of ``range(n)``, int64 like ``torch.randperm``.
+
+    ``algorithm='fisher_yates'`` selects the core CPU integer implementation
+    for the selected CPU MT19937 owner; it completes each draw in call order.
+    The default sort-based native/device algorithm is unchanged.
 
     int64 because a permutation *is* an index: int32 stops naming an element at
     2**31, and Jittor promotes by byte width, so an int32 permutation kept any
     arithmetic done with it (a flat offset, say) in int32 too.
     '''
     import jittor as jt
+    if algorithm == "fisher_yates":
+        if not isinstance(n, (int, np.integer)) or isinstance(n, (bool, np.bool_)):
+            raise TypeError("randperm n must be an integer")
+        if n < 0:
+            raise ValueError("randperm n must be non-negative")
+        name = _dtype_name(dtype)
+        # Validate precision before consuming the stream, then use the native
+        # integer operation and the ordinary dtype conversion, not a second
+        # permutation implementation in a frontend.
+        precision = {"float16": 11, "float32": 24, "float64": 53}
+        integers = {"int8": 7, "int16": 15, "int32": 31, "int64": 63,
+                    "uint8": 8, "uint16": 16, "uint32": 32, "uint64": 64}
+        if name not in precision and name not in integers and name != "bfloat16":
+            raise TypeError("integer permutation requires a real numeric dtype")
+        limit = ((1 << precision[name]) + 1 if name in precision
+                 else (1 << integers[name]) if name in integers else None)
+        if limit is not None and n > limit:
+            raise ValueError("randperm range is not exactly representable in requested dtype")
+        result = jt.ops.cpu_randperm(int(n), generator)
+        result.sync()
+        return result.cast(dtype)
+    if algorithm != "sort":
+        raise ValueError("Unknown randperm algorithm: " + str(algorithm))
     key = jt.random((n,), generator=generator)
     res = jt.argsort(key)
     # jt.argsort may return either the index Var directly or a

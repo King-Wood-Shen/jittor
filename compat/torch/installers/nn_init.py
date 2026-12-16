@@ -72,6 +72,8 @@ def _normal_values(tensor, mean=0.0, std=1.0, generator=None):
         raise RuntimeError("normal expects std >= 0.0")
     dtype, compute_dtype = _initialization_dtype(tensor)
     target = get_install_context(jt).target_namespace
+    if getattr(tensor, "is_meta", False):
+        return tensor
     # Factories own generator validation, device placement and native draws.
     with jt.no_grad():
         draw = target.randn(tuple(tensor.shape), dtype=compute_dtype,
@@ -82,7 +84,8 @@ def _normal_values(tensor, mean=0.0, std=1.0, generator=None):
 
 def normal_(tensor, mean=0.0, std=1.0, generator=None):
     if _not_var(tensor): return tensor
-    return _assign(tensor, _normal_values(tensor, mean, std, generator))
+    value = _normal_values(tensor, mean, std, generator)
+    return tensor if getattr(tensor, "is_meta", False) else _assign(tensor, value)
 
 
 def _uniform_values(tensor, a=0.0, b=1.0, generator=None):
@@ -95,6 +98,8 @@ def _uniform_values(tensor, a=0.0, b=1.0, generator=None):
         raise RuntimeError("uniform_ bounds are out of range for the tensor dtype")
     if a > b or b - a > limits.max:
         raise RuntimeError("uniform_ requires an ordered range within the tensor dtype limit")
+    if getattr(tensor, "is_meta", False):
+        return tensor
     with jt.no_grad():
         draw = target.rand(tuple(tensor.shape), dtype=compute_dtype,
                            device=tensor.device, generator=generator)
@@ -135,7 +140,8 @@ def uniform_(tensor, a=0.0, b=1.0, generator=None, *, low=None, high=None):
             raise TypeError("uniform_ received conflicting values for b and high")
         b = high
     if _not_var(tensor): return tensor
-    return _assign(tensor, _uniform_values(tensor, a, b, generator))
+    value = _uniform_values(tensor, a, b, generator)
+    return tensor if getattr(tensor, "is_meta", False) else _assign(tensor, value)
 
 
 def zeros_(tensor):
@@ -175,6 +181,8 @@ def constant_(tensor, val=0.0, *, value=None):
 
 
 def trunc_normal_(tensor, mean=0.0, std=1.0, a=-2.0, b=2.0, generator=None):
+    if generator is not None:
+        raise NotImplementedError("trunc_normal_ has no native explicit-generator implementation")
     if _not_var(tensor): return tensor
     import numpy as _np
     # simple clamp of a normal sample (no scipy dependency)
@@ -246,6 +254,8 @@ def _orth(t, gain=1.0):
 
 def _sparse(tensor, sparsity, std=0.01, generator=None):
     """Sparse init for a 2-D weight: was a no-op, now really sparse."""
+    if generator is not None:
+        raise NotImplementedError("sparse_ has no native explicit-generator implementation")
     import numpy as _np
     shape = [int(d) for d in tensor.shape]
     if len(shape) != 2:
@@ -259,16 +269,6 @@ def _sparse(tensor, sparsity, std=0.01, generator=None):
         arr[zero_rows, col] = 0.0
     tensor.assign(jt.array(arr).cast(_jittor_dtype_name(tensor.dtype)))
     return tensor
-
-
-class _GuardedInit(_types_init.ModuleType):
-    _protected = set()
-    def __setattr__(self, key, value):
-        if key in self._protected:
-            name = getattr(value, "__name__", "")
-            if (not callable(value)) or name in ("_skip_init", "skip_init", "<lambda>"):
-                return
-        object.__setattr__(self, key, value)
 
 
 def kaiming_normal_(tensor, *args, **kwargs):
@@ -373,26 +373,12 @@ def _install_init_aliases(registry=None):
         if not hasattr(_init, tname) and hasattr(_init, target):
             setattr(_init, tname, getattr(_init, target))
 
-    # Keep transformers/diffusers no_init_weights() from replacing jittor's
-    # construction-time init functions with no-op stubs. torch.nn is jittor.nn
-    # on the bare `import jittor as torch` path, and jittor.nn.Conv/Linear call
-    # the same module-global init functions to allocate weights.
-    guarded = _GuardedInit("torch.nn.init")
-    protected = set()
-    for key in dir(_init):
-        if not key.startswith("__"):
-            try:
-                value = getattr(_init, key)
-                object.__setattr__(guarded, key, value)
-                if callable(value):
-                    protected.add(key)
-            except EXPECTED as exc:
-                swallowed("torch/installers/nn_init.py _install_init_aliases: value = getattr(_init, key)", exc)
-    object.__setattr__(guarded, "_protected", protected)
-    _target_nn.init = guarded
-    _modules["torch.nn.init"] = guarded
+    # This namespace is an installation-owned copy, never native jittor.init.
+    # HF no_init_weights and user patches must be observable by layer reset.
+    _target_nn.init = _init
+    _modules["torch.nn.init"] = _init
     register_api_bindings(
-        guarded, "torch.nn.init",
+        _init, "torch.nn.init",
         ("normal_", "uniform_", "zeros_", "ones_", "constant_", "trunc_normal_",
          "kaiming_uniform_", "kaiming_normal_", "gauss_", "xavier_uniform_",
          "xavier_gauss_", "xavier_normal_", "relu_invariant_gauss_",

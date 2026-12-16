@@ -392,7 +392,13 @@ def parameter_new(cls, data=None, requires_grad=True):
             value = backend.empty((0,), dtype=_default_tensor_dtype(backend))
         else:
             source = data if isinstance(data, backend.Var) else backend.array(data)
-            value = backend.Var.detach(source)
+            if getattr(source, "is_meta", False):
+                value = backend.core.meta_empty(source.shape, _jittor_dtype_name(source.dtype))
+                value._jittor_torch_meta = True
+                if getattr(source, "_torch_0d", False):
+                    value._torch_0d = True
+            else:
+                value = backend.Var.detach(source)
     value.requires_grad = bool(requires_grad)
     return value
 

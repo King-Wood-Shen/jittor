@@ -2,6 +2,7 @@
 #include "core/common.h"
 #include <map>
 #include <random>
+#include <mutex>
 
 namespace jittor {
 
@@ -16,6 +17,8 @@ struct RuntimeRngState {
     uint64 global_seed = 0;
     uint64 host_seed = 0;
     std::default_random_engine host_engine;
+    std::unique_ptr<std::mt19937> host_mt;
+    std::mutex host_mutex;
     std::map<int, AclRngStream> acl_streams;
 };
 
@@ -25,6 +28,19 @@ EXTERN_LIB RuntimeRngState& runtime_rng_state();
 EXTERN_LIB string encode_cpu_rng_state(uint64 seed, const std::default_random_engine& engine);
 EXTERN_LIB void decode_cpu_rng_state(const string& payload, uint64& seed,
                                      std::default_random_engine& engine);
+// A modeful complete CPU snapshot shared by global and private owners.
+struct CpuRngSnapshot {
+    uint64 seed = 0;
+    bool is_mt = false;
+    std::default_random_engine engine;
+    std::mt19937 mt_engine;
+};
+EXTERN_LIB string encode_cpu_mt_rng_state(uint64 seed, const std::mt19937& engine);
+EXTERN_LIB CpuRngSnapshot decode_cpu_rng_snapshot(const string& payload);
+EXTERN_LIB void seed_cpu_rng(uint64 seed, const string& engine);
+// Pure mode metadata: does not flush or synchronize an accelerator.
+// @pyjt(rng_cpu_engine)
+string rng_cpu_engine();
 struct AclRngSpan { int64 seed; int64 offset; };
 // Atomically reserves counters from the selected device stream. Callers may
 // already own the executor (kernel launchers) or enter from a host generator.
@@ -45,7 +61,7 @@ void set_rng_states(const string& backend, const vector<string>& states);
 // @pyjt(rng_initial_seed)
 uint64 rng_initial_seed(const string& backend, int device=-1);
 // @pyjt(rng_manual_seed)
-void rng_manual_seed(const string& backend, uint64 seed, int device=-1);
+void rng_manual_seed(const string& backend, uint64 seed, int device=-1, const string& cpu_engine="native");
 // @pyjt(rng_manual_seed_all)
 void rng_manual_seed_all(const string& backend, uint64 seed);
 

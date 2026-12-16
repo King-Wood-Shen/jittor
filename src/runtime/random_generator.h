@@ -32,6 +32,7 @@
 #include "core/common.h"
 #include "core/types.h"
 #include <random>
+#include <mutex>
 
 namespace jittor {
 
@@ -39,12 +40,16 @@ struct RandomGeneratorState {
     int64 seed_;
     int device_id; // -1 = cpu, >=0 = cuda device ordinal
     std::default_random_engine cpu_engine;
+    // Optional CPU stream; only the selected engine is ever consumed.
+    // Native/default generators retain their existing engine and wire format.
+    std::unique_ptr<std::mt19937> cpu_mt;
+    std::mutex cpu_mutex;
     // Next unreserved position in this generator's CUDA Philox stream, in
     // 32-bit raw values. Advanced by reserve_cuda() at op construction.
     int64 cuda_offset = 0;
 
-    RandomGeneratorState(int64 seed, int device_id);
-    void set_seed(int64 seed);
+    RandomGeneratorState(int64 seed, int device_id, const string& cpu_engine_kind="native");
+    void set_seed(int64 seed, const string& cpu_engine_kind="");
     // Reserves `raw_count` positions for one draw and returns its first
     // position. Called when the draw is built, so get_state() already covers
     // every draw issued before it, executed or not.
@@ -65,16 +70,16 @@ struct RandomGenerator {
     string device_str;
 
     // @pyjt(__init__)
-    RandomGenerator(const string& device="cpu");
+    RandomGenerator(const string& device="cpu", const string& cpu_engine="native");
 
     // @pyjt(manual_seed)
     // @attrs(return_self)
-    RandomGenerator* manual_seed(int64 seed);
+    RandomGenerator* manual_seed(int64 seed, const string& cpu_engine="");
 
     // torch.Generator.seed(): reseed from fresh (unpredictable) entropy and
     // return the new seed.
     // @pyjt(seed)
-    int64 reseed();
+    int64 reseed(const string& cpu_engine="");
 
     // @pyjt(initial_seed)
     int64 initial_seed();
@@ -93,6 +98,9 @@ struct RandomGenerator {
 
     // @pyjt(__get__device)
     string get_device();
+
+    // @pyjt(__get__cpu_engine)
+    string get_cpu_engine();
 };
 
 } // jittor

@@ -113,6 +113,12 @@ def test_explicit_factories_use_native_owner_without_numpy_draws(monkeypatch, rn
         seen.append(handle)
         return original(*args, **kwargs)
     monkeypatch.setattr(jt.core.ops, "random", observe)
+    original_permutation = jt.core.ops.cpu_randperm
+    def observe_permutation(*args, **kwargs):
+        handle = args[1] if len(args) > 1 else kwargs.get("generator")
+        seen.append(handle)
+        return original_permutation(*args, **kwargs)
+    monkeypatch.setattr(jt.core.ops, "cpu_randperm", observe_permutation)
     with forbid_backend_fallbacks():
         source = torch.full((19,), 0.5, device=rng_device)
         draws = [torch.rand(19, generator=generator, device=rng_device),

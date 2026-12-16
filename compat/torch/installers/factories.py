@@ -645,7 +645,8 @@ def _draw_from_generator(name, generator, args, kwargs):
             raise TypeError("randint requires high")
         t = jt.randint(low, high, shape, dtype=cast_to, generator=native)
     elif name == "randperm":
-        t = jt.randperm(shape[0], dtype=cast_to, generator=native)
+        t = jt.randperm(shape[0], dtype=cast_to, generator=native,
+                        algorithm="fisher_yates" if native.cpu_engine == "mt19937" else "sort")
     elif name == "multinomial":
         count = args[1] if len(args) > 1 else kwargs.get("num_samples")
         replacement = args[2] if len(args) > 2 else kwargs.get("replacement", False)
@@ -673,11 +674,22 @@ def _draw_from_generator(name, generator, args, kwargs):
     return t
 
 
+def _global_random_adapter(original, name, args, kwargs):
+    # The core owns the selected CPU global stream. Frontend dispatch only
+    # chooses the core permutation algorithm, never a second PRNG/shuffle.
+    if name == "randperm":
+        placement = jt.core._current_tensor_placement()
+        on_cpu = placement[0] == 0 if placement is not None else not jt.flags.use_cuda
+        if on_cpu and jt.core.rng_cpu_engine() == "mt19937":
+            kwargs = dict(kwargs, algorithm="fisher_yates")
+    return original(*args, **kwargs)
+
+
 def _random_adapter(original, *args, generator=None, _name=None, **kwargs):
     if generator is None:
-        return original(*args, **kwargs)
+        return _global_random_adapter(original, _name, args, kwargs)
     drawn = _draw_from_generator(_name, generator, args, kwargs)
-    return original(*args, **kwargs) if drawn is None else drawn
+    return _global_random_adapter(original, _name, args, kwargs) if drawn is None else drawn
 
 
 def _install_random_and_linspace(g):
