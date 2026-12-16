@@ -26,6 +26,7 @@ struct RandomOp : Op {
     shared_ptr<RandomGeneratorState> gen;
     bool rematerialization_preserve_rng = false;
     shared_ptr<std::default_random_engine> rematerialization_rng;
+    shared_ptr<std::mt19937> rematerialization_mt_rng;
 
     RandomOp(NanoVector shape, NanoString dtype=ns_float32, NanoString type=ns_uniform, RandomGenerator* generator=nullptr);
 

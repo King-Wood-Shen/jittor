@@ -70,7 +70,7 @@ class TestInstallationOwners(unittest.TestCase):
         ns = {"jt": SimpleNamespace(set_global_seed=seeds.append), "EXPECTED": (ValueError,),
               "swallowed": lambda *args: None, "_dtype_to_str": str,
               "_draw_from_generator": draw_from_generator}
-        definitions("installers/factories.py", ["_linspace_adapter", "_random_adapter"], ns)
+        definitions("installers/factories.py", ["_linspace_adapter", "_global_random_adapter", "_random_adapter"], ns)
         self.assertIs(ns["_linspace_adapter"](native, Scalar(), Scalar(), Scalar(), dtype="float64"), result)
         self.assertEqual(calls, [((2.0, 2.0, 2), {"dtype": "float64"})])
         self.assertIs(ns["_random_adapter"](native, 3, generator=generator,

@@ -50,7 +50,10 @@ from .extra_api import (
     clip_grad_norm_,
     clip_grad_value_,
     embedding_init,
+    embedding_reset_parameters,
+    embedding_fill_padding,
     linear_init,
+    linear_reset_parameters,
     conv1d_init,
     conv2d_init,
     conv3d_init,
@@ -462,6 +465,10 @@ def _install_nn_extras(nn, registry=None):
             _dc.__init__ = _extra_api._dropout_init
             _dc._torch_inplace_patched = True
 
+    # Only target classes are patched; the captured native class is unchanged.
+    from .dropout import module_execute as _dropout_execute
+    nn.Dropout.execute = _dropout_execute
+
     # jittor names several activation/layer classes lowercase or snake_case
     # (nn.ReLU.__name__ == 'relu'); torch code and mmcv's registry key layers by
     # type(layer).__name__, so normalize them to the torch class names.
@@ -487,6 +494,7 @@ def _install_nn_extras(nn, registry=None):
 
 
         linear_cls.__init__ = linear_init
+        linear_cls.reset_parameters = linear_reset_parameters
         linear_cls._torch_dtype_patched = True
 
     conv2d_cls = getattr(nn, "Conv2d", None)
@@ -524,6 +532,8 @@ def _install_nn_extras(nn, registry=None):
 
 
         embedding_cls.__init__ = embedding_init
+        embedding_cls.reset_parameters = embedding_reset_parameters
+        embedding_cls._fill_padding_idx_with_zero = embedding_fill_padding
         embedding_cls._torch_dtype_patched = True
 
     get_install_context(_torch_target).state["nn_extra_native"] = MappingProxyType({

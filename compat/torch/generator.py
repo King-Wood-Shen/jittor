@@ -10,7 +10,12 @@ from .types import device as _device
 
 
 class Generator:
-    """Torch API over the existing native CPU engine or CUDA Philox stream.
+    """Torch API over explicit CPU MT19937 or CUDA Philox stream owners.
+
+    The global CPU view uses the core owner selected by seed/state APIs.
+    CPU float32 uniform and
+    integer permutations have independently checked MT consumption; other
+    distributions share the owner without a bitwise PyTorch claim.
 
     State bytes identify this native implementation, not PyTorch or the former
     NumPy-backed shim. A foreign snapshot is refused rather than reseeded.
@@ -31,7 +36,7 @@ class Generator:
                 raise RuntimeError("Generator requires an available CUDA device")
             self.device = selected
             native_device = "cuda:%d" % index
-        self._native = jt.Generator(native_device)
+        self._native = jt.Generator(native_device, "mt19937" if selected.type == "cpu" else "native")
         self.manual_seed(67280421310721)
 
     @classmethod
@@ -52,7 +57,7 @@ class Generator:
         # The native handle stores an int64 bit pattern; CUDA consumes uint64.
         signed = seed if seed < (1 << 63) else seed - (1 << 64)
         jt.sync_all(True)
-        self._native.manual_seed(signed)
+        self._native.manual_seed(signed, cpu_engine="mt19937" if self.device.type == "cpu" else "native")
         return self
 
     def get_state(self):
@@ -92,7 +97,7 @@ class Generator:
             self.manual_seed(value)
             return value
         jt.sync_all(True)
-        return int(self._native.seed()) & ((1 << 64) - 1)
+        return int(self._native.seed(cpu_engine="mt19937" if self.device.type == "cpu" else "native")) & ((1 << 64) - 1)
 
     def initial_seed(self):
         if self._native is None:

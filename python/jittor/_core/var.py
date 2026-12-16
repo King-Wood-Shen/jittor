@@ -183,6 +183,12 @@ def random(shape, dtype="float32", type="uniform", generator=None):
     ret = _captured_draw(shape, draw, type) if generator is None else None
     if ret is None:
         ret = ops.random(shape, draw, type, generator)
+        if (generator.cpu_engine == "mt19937" if generator is not None
+                else not _draws_on_device() and core.rng_cpu_engine() == "mt19937"):
+            # This explicitly selected CPU mode follows issuance order, even
+            # when callers later consume independent results in reverse order.
+            # Sync only this draw, never unrelated CPU/GPU work.
+            ret.sync()
     if draw != name:
         # The CPU and accelerator random engines generate standard floating
         # types; low-precision outputs use their regular cast kernels.

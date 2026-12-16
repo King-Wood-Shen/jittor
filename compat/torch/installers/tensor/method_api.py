@@ -867,7 +867,7 @@ def _to(self, *args, **kwargs):
             bare = a.replace("torch.", "")
             if bare in _owner.dtype._registry:
                 ds = bare
-            elif bare.split(":")[0] in ("cpu", "cuda", "npu"):
+            elif bare.split(":")[0] in ("cpu", "cuda", "npu", "meta"):
                 dev = bare
             else:
                 # An unrecognised string used to fall off the end of this
@@ -886,10 +886,30 @@ def _to(self, *args, **kwargs):
                     "torch.Tensor.to(%r)" % (a,),
                     "hand back a tensor that is still on its old device while "
                     "reporting that the move to %r succeeded" % (a,),
-                    "This layer places tensors on cpu, cuda and npu only.",
+                    "This layer supports cpu, cuda, npu and metadata-only meta tensors.",
                     stub_result=None)
     if dev is None:
         dev = self.device
+    if str(dev) == "meta":
+        target_dtype = ds or _jittor_dtype_name(self.dtype)
+        if (getattr(self, "_is_meta_storage", False) and not copy
+                and target_dtype == _jittor_dtype_name(self.dtype)):
+            return self
+        core = _owner.jt.core
+        result_type = getattr(type(self), "_frontend_result_type", type(self))
+        token = core._set_tensor_frontend_type(result_type)
+        try:
+            out = core.meta_empty(self.shape, target_dtype)
+        finally:
+            core._reset_tensor_frontend_type(token)
+        out.requires_grad = bool(self.requires_grad and target_dtype in (
+            "float16", "bfloat16", "float32", "float64", "complex64", "complex128"))
+        out._jittor_torch_meta = True
+        if getattr(self, "_torch_0d", False):
+            out._torch_0d = True
+        return out
+    if getattr(self, "is_meta", False):
+        raise NotImplementedError("Cannot copy out of meta tensor; no data!")
     out = self.clone() if copy else self
     if ds is not None:
         out = _cast_if_needed(out, ds)

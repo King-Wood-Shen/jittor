@@ -239,6 +239,8 @@ include backends/cuda/kernels/cudnn/cudnn_test_op.h
 include backends/cuda/kernels/cufft/cufft_fft_op.cc
 include backends/cuda/kernels/cufft/cufft_fft_op.h
 include backends/cuda/kernels/curand/curand_capabilities.cc
+include backends/cuda/kernels/curand/curand_dropout_keep_op.cc
+include backends/cuda/kernels/curand/curand_dropout_keep_op.h
 include backends/cuda/kernels/curand/curand_random_op.cc
 include backends/cuda/kernels/curand/curand_random_op.h
 include backends/cuda/kernels/cusolver/cusolver_inv_op.cc
@@ -708,6 +710,8 @@ include docs/results/2026-12-16-cuda-python-scalar-division.en.md
 include docs/results/2026-12-16-cuda-python-scalar-division.md
 include docs/results/2026-12-16-fa2-bf16-bounded-src.en.md
 include docs/results/2026-12-16-fa2-bf16-bounded-src.md
+include docs/results/2026-12-16-noinit-cpu-mt-cuda-dropout.en.md
+include docs/results/2026-12-16-noinit-cpu-mt-cuda-dropout.md
 include docs/results/2026-12-16-public-flash-window-nvrtc.en.md
 include docs/results/2026-12-16-public-flash-window-nvrtc.md
 include docs/results/index.en.md
@@ -972,6 +976,8 @@ include src/ops/composite/contiguous_op.cc
 include src/ops/composite/contiguous_op.h
 include src/ops/composite/copy_op.cc
 include src/ops/composite/copy_op.h
+include src/ops/composite/cpu_randperm_op.cc
+include src/ops/composite/cpu_randperm_op.h
 include src/ops/composite/device_copy_op.cc
 include src/ops/composite/device_copy_op.h
 include src/ops/composite/empty_op.cc

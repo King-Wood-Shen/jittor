@@ -34,14 +34,6 @@ GET_CONTEXT_SHA = "85673c5340632d9d83e0bfd513a728a7f2a7347dacba87d412202471a24cc
 NO_INIT_SHA = "1efb0d0d1fa2d202924ca22dc92bad70566ebb1f1b10f93d422e9c4e983c92b1"
 
 
-def guarded_init_type():
-    path = ROOT / "compat/torch/installers/nn_init.py"
-    node, = [node for node in ast.parse(path.read_text()).body
-             if isinstance(node, ast.ClassDef) and node.name == "_GuardedInit"]
-    namespace = {"_types_init": types}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
-    return namespace["_GuardedInit"]
-
 
 class LoadingFixture:
     def __init__(self):
@@ -54,7 +46,9 @@ class LoadingFixture:
         self.init = types.ModuleType("transformers.initialization")
         self.init.__file__ = str(FIXTURE)
         self.torch = types.ModuleType("torch")
-        self.torch_init = guarded_init_type()("torch.nn.init")
+        # The public init namespace is replaceable, like ordinary Torch.
+        # Host contracts must not extract a private installer implementation.
+        self.torch_init = types.ModuleType("torch.nn.init")
 
         def native_normal(tensor, *args, **kwargs):
             tensor.initialized = True
@@ -62,7 +56,6 @@ class LoadingFixture:
 
         self.native_normal = native_normal
         self.torch_init.normal_ = native_normal
-        self.torch_init._protected = {"normal_"}
         self.torch.nn = types.SimpleNamespace(init=self.torch_init)
         self.torch.Tensor, self.torch.dtype = object, object
         self.torch.float32 = "float32"

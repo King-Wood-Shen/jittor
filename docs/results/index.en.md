@@ -17,6 +17,7 @@ The latest [CUDA BF16 two-step training validation](2026-12-12-cuda-bf16-two-ste
 ```{toctree}
 :maxdepth: 1
 
+2026-12-16-noinit-cpu-mt-cuda-dropout.en
 2026-12-16-fa2-bf16-bounded-src.en
 2026-12-16-public-flash-window-nvrtc.en
 2026-12-16-cuda-python-scalar-division.en

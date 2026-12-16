@@ -467,6 +467,9 @@ def _install_functional(ctx):
         F.ctc_loss = _ctc_loss
     if hasattr(nn, "layer_norm"): F.layer_norm = nn.layer_norm
     if hasattr(nn, "embedding"): F.embedding = nn.embedding
+    from .dropout import dropout as _torch_dropout
+    F.dropout = _torch_dropout
+
     nn.functional = F
     g.nn.functional = nn.functional
     if not hasattr(nn.functional, "cosine_similarity") and hasattr(nn, "cosine_similarity"):
@@ -490,6 +493,9 @@ def _install_functional(ctx):
         "_CNEG": locals().get("_CNEG"),
     })
 
+    register_api_bindings(F, "torch.nn.functional", ("dropout",),
+        Fidelity.APPROXIMATE, "Shared-owner Philox on contiguous CUDA float32; other "
+        "layouts and dtypes use native dropout; inplace is unsupported")
     register_api_bindings(F, 'torch.nn.functional',
         ('celu', 'cross_entropy', 'ctc_loss', 'embedding', 'gelu', 'gumbel_softmax', 'interpolate', 'layer_norm', 'linear', 'log_softmax', 'logsigmoid', 'pixel_shuffle', 'pixel_unshuffle', 'poisson_nll_loss', 'relu', 'rms_norm', 'selu', 'softmax', 'softmin', 'tanhshrink', 'threshold', 'triplet_margin_loss') + tuple(()),
         Fidelity.APPROXIMATE, 'Native neural-network mathematics with Torch argument adaptation; dtype, backend, and optional parameter restrictions apply')

@@ -8,6 +8,7 @@
 
 #include "core/var.h"
 #include "runtime/init.h"
+#include "runtime/rng_state.h"
 #include "ops/composite/random_op.h"
 #include "runtime/device.h"
 #include "ops/op_register.h"
@@ -53,13 +54,43 @@ void RandomOp::jit_prepare(JK& jk) {
 #else // JIT
 #ifdef JIT_cpu
 void RandomOp::jit_run() {
+    auto& global = runtime_rng_state();
+    std::unique_lock<std::mutex> guard(gen ? gen->cpu_mutex : global.host_mutex);
     auto* generator = gen ? &gen->cpu_engine : get_random_engine();
+    auto* mt = gen ? gen->cpu_mt.get() : global.host_mt.get();
     std::default_random_engine replay_engine;
-    if (rematerialization_preserve_rng) {
-        if (rematerialization_rng) {
-            replay_engine = *rematerialization_rng;
-            generator = &replay_engine;
-        } else rematerialization_rng = std::make_shared<std::default_random_engine>(*generator);
+    std::mt19937 replay_mt;
+    // The saved forward mode takes precedence over the owner's current mode.
+    // Restoring a different mode between forward and rematerialization must
+    // neither change the original values nor consume the newly restored stream.
+    if (rematerialization_mt_rng) {
+        replay_mt = *rematerialization_mt_rng;
+        mt = &replay_mt;
+    } else if (rematerialization_rng) {
+        replay_engine = *rematerialization_rng;
+        generator = &replay_engine;
+        mt = nullptr;
+    } else if (rematerialization_preserve_rng) {
+        if (mt) rematerialization_mt_rng = std::make_shared<std::mt19937>(*mt);
+        else rematerialization_rng = std::make_shared<std::default_random_engine>(*generator);
+    }
+    if (mt) {
+        auto* __restrict__ x = output->ptr<T>();
+        index_t num = output->num;
+        @if(@strcmp(@R,uniform)==0,
+            std::uniform_real_distribution<T> distribution(0.0,1.0);,
+            std::normal_distribution<T> distribution(0.0,1.0);
+        )
+        for (index_t i=0; i<num; ++i) {
+            @if(@strcmp(@R,uniform)==0,
+                @if(@strcmp(@T,float32)==0,
+                    x[i] = T(((*mt)() & 0xffffffu) * (1.0f/16777216.0f));,
+                    x[i] = distribution(*mt);
+                ),
+                x[i] = distribution(*mt);
+            )
+        }
+        return;
     }
     @if(@strcmp(@R,uniform)==0,
         std::uniform_real_distribution<T> distribution(0.0,1.0);,

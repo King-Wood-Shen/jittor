@@ -152,11 +152,10 @@ void init() {
     LOGv << "sizeof(Op)" << sizeof(Op);
 }
 
-static void apply_global_seed(uint64 seed) {
+static void apply_global_seed(uint64 seed, const string& cpu_engine="native") {
     auto& rng = runtime_rng_state();
+    seed_cpu_rng(seed, cpu_engine);
     rng.global_seed = seed;
-    rng.host_seed = seed;
-    rng.host_engine.seed(seed);
     rng.acl_streams.clear();
     // Legacy callbacks retain their ABI. Seed-aware backends read the full
     // value from the shared owner; callbacks such as dropout reset ignore it.
@@ -171,12 +170,12 @@ void set_seed(int seed) {
 
 EXTERN_LIB void sync_all(bool device_sync);
 
-void set_seed64(uint64 seed) {
+void set_seed64(uint64 seed, const string& cpu_engine) {
     async_exec_wait();
     ExecutorEntryScope lock;
     // A lazily issued draw belongs to the stream before this reseed.
     sync_all(true);
-    apply_global_seed(seed);
+    apply_global_seed(seed, cpu_engine);
 }
 
 int get_seed() {

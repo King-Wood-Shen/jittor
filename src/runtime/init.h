@@ -27,7 +27,7 @@ void set_seed(int seed);
 
 // Full-width frontend entry; the legacy native int API retains its signature.
 // @pyjt(_set_seed64)
-void set_seed64(uint64 seed);
+void set_seed64(uint64 seed, const string& cpu_engine="native");
 
 /**
 Returns the seed of jittor random number generator.
