@@ -1,10 +1,10 @@
 # Jittor wheel contents baseline (SHA-256 and exact archive member paths)
 # source-wheel: jittor-2.0.2-py3-none-any.whl
-# source-wheel-sha256: dbae1dd354f0e2018e8d227def9b6c7e2d28f26dae494362d12df2635623456c
+# source-wheel-sha256: 911e5593cc9a9bc9fea89cc6101f6b5045908c1dc86ebd294cee98f835194da1
 # entries: 1178
 # Regenerate only after reviewing every path and content change.
 79cba151e46f9e68593deb61a6c9634ac479d85ec0042cd6ba781246a9b764bb  jittor-2.0.2.dist-info/METADATA
-da13492793d9e6337c3cb678b486c6054931db2fc44ccf5cf90a86c74d94e377  jittor-2.0.2.dist-info/RECORD
+8b1fdbeed047bc26c562bafa3b8ca5b1a16b8d5b67a363b3c6601b7ecb3f3b7e  jittor-2.0.2.dist-info/RECORD
 2b6eb4118ce7cd7b09601406aa623c553c4476265836f0d9c16f5c061f7efcc0  jittor-2.0.2.dist-info/WHEEL
 435a22ada7651633d681246096725d6b8a5d15b729df61706c5637cbc58c39c7  jittor-2.0.2.dist-info/entry_points.txt
 8b18f18c9c43b17e6e2bcdefc8df9d423c12e6769d5d13cf6a46fed31e7e1666  jittor-2.0.2.dist-info/licenses/LICENSE.txt
@@ -379,7 +379,7 @@ f057179c06b3bd98f5d5861d1dacbf3d1c6d97d709d901c08723a7a466d65441  jittor/backend
 e55b55524585cbc34ded6bfee127c6a9714eae1ecbd6f180945ba3590ced3947  jittor/backends/cuda/kernels/nn/channel_bias_cuda.py
 6808a7d365071a710dbbfd82ba3c095d230bda8a37b3cec50143f355b784dbe0  jittor/backends/cuda/kernels/nn/complex_views.py
 c030b7a5e4426d2fee797ea5b3ab13c7b43cd1095421beab10d7cbdecc8c0292  jittor/backends/cuda/kernels/nn/cross_entropy_cuda.py
-bf5bc99b1d9419bd3fb2d77c008e65e7554178fa4bd535043250e730dfddfe74  jittor/backends/cuda/kernels/nn/cudnn_attention_cuda.py
+f655104aa5bb60b72fe7fdb1691384a0683361c71d9093837d1435102235d587  jittor/backends/cuda/kernels/nn/cudnn_attention_cuda.py
 3843dd840c64bc0a1d12a9b7b49c45e2bfe977199ad473f97556da8f832cf6e4  jittor/backends/cuda/kernels/nn/cudnn_sdpa.cc
 6821332e67760cf8029286976435b7dcb71e10e5078ae00baecede56b14e971d  jittor/backends/cuda/kernels/nn/depthwise.py
 cfc26273f7db3e28df64dcfe2ede00db53a0ac91ee2adb0d72755f3033251de8  jittor/backends/cuda/kernels/nn/dual_grid.py
@@ -465,7 +465,7 @@ bda14165e2422633dfb9a2b46390dbe10d450a6d1990776defee9cc64097f44a  jittor/backend
 981a1d789ca00b127fd9b5ba7e93ec5dd15c359ea7828970a903615bd8500029  jittor/build/codegen.py
 53d32ca47284f6d51c08a6b8d07f2314cbfa4c8532c6d388fa12ad2ead40926d  jittor/build/compilation.py
 ac2f2b0f74539894b2ec2a4fad041fd4b4a7e0350a78ed55cc98a25a490f921a  jittor/build/compile_extern.py
-d274b4072b94206e129e9450d05617e13fd2a5ce9174a16585adef4fff5e0cdf  jittor/build/compiler.py
+a5b9c7360fd190b2d69a710259f62dcfe52b262c100361a761cc4e4dd3dbed0f  jittor/build/compiler.py
 00890b33eddd8caebf95e83b22dd16536df1e527e4e29ee6337d314f2c369d51  jittor/build/dlink_compiler.py
 550a826e1ba31aae33995bdeb58d9e8b9ddc3c71d81ee98d605974ad4681805c  jittor/build/dumpdef.py
 144d66a82341bb69ad1d76f271f886b1d19affe916c5d185095dc09185e68967  jittor/build/init_cupy.py

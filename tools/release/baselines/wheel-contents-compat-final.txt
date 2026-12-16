@@ -1,6 +1,6 @@
 # Jittor wheel contents baseline (SHA-256 and exact archive member paths)
 # source-wheel: jittor_compat-2.0.2-py3-none-any.whl
-# source-wheel-sha256: 37206608c102a9dc08dfc705a682871773b57422e2471e8b1c1642dfb4f10d13
+# source-wheel-sha256: 50ea32f4d523e904ba90272944c308aa1afe4ae1e4f4a09fb574ab4a000e311e
 # entries: 193
 # Regenerate only after reviewing every path and content change.
 47970d6ecfa5b44aec048a42fa76163e44859e9d1a41860e4b7afc6c3b377a43  jittor/compat/__init__.py
@@ -67,7 +67,7 @@ cb129d4c974f26b646f50caef87f114178282cbbf6ebeb00c97800d538061e21  jittor/compat/
 f52c020b3495b4038888dc11997e52ed9895a5e381601d57520e37be9fc55df4  jittor/compat/shim/resources/flash_attn_dist_info/METADATA
 251021102820b079d05f81f87a91c57875350981bf5373522522aede51f90b3e  jittor/compat/shim/resources/flash_attn_dist_info/top_level.txt
 cc8e79fa0c7c9ca98025abb2ee4cd4b26a5d8ae149cad6205ca2a339dcbe08e7  jittor/compat/shim/resources/stubs/__init__.py
-1cd9634407b40672303d49d7e2088ddfeb12f64a35f90d384b5c2b6a961e1166  jittor/compat/shim/resources/stubs/flash_attn/__init__.py
+8248763b017ab4fba6532dd8d58c585ab63df208bc9762a93dce82c4e482979a  jittor/compat/shim/resources/stubs/flash_attn/__init__.py
 bbeaf19bd1ccfbab9ed8342f760fa806697c5bc9452435ef1cfe677c0e5dd2b2  jittor/compat/shim/resources/stubs/flash_attn/bert_padding.py
 cd30d8856755e2203a8c4b5db18d45bce9f73c9a8013793fddf36ecfebee95b1  jittor/compat/shim/resources/stubs/flash_attn/flash_attn_interface.py
 689342e6a3667dfad306410342731fd023c3322009abdcb38ad42cf3f84d7dfb  jittor/compat/shim/resources/stubs/flash_attn/ops/__init__.py
@@ -191,7 +191,7 @@ f69465a72954ba1487b8686e817c32ba777a849d4a677cdace636f31e6ac399f  jittor/compat/
 d9791dccbb60d7b1bea4023fb674ae8f4c05e4f9032de0be862fca1b7a51029d  jittor/compat/triton/language.py
 e8bf4ccfcbd11260d8032f57562e639ca01d6d7974f1c3b6cb60c99fcb087c1e  jittor/compat/triton/launch.py
 bc1e90b623bea06d407bd6d695935f31ca35421b533b806e5b78ac0418225c34  jittor_compat-2.0.2.dist-info/METADATA
-def9789e5cd6b5db83afc4b7d6342c641b31c317c87ca68ddb139fb000986e6e  jittor_compat-2.0.2.dist-info/RECORD
+17b0519b6ff21fadbf24b26ef2b19748d852d6e88d6493ab973fc347cf84f10d  jittor_compat-2.0.2.dist-info/RECORD
 2b6eb4118ce7cd7b09601406aa623c553c4476265836f0d9c16f5c061f7efcc0  jittor_compat-2.0.2.dist-info/WHEEL
 57cfa45e1d22d02aa0aa424ae39a2d31f27ae74b06ada5acc8682b579576e75a  jittor_compat-2.0.2.dist-info/entry_points.txt
 3f865d63bb10791f50d8d38258f2fef9f1366012a99e7ed8de0faf51e3a036ca  jittor_compat-2.0.2.dist-info/top_level.txt
