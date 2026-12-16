@@ -13,6 +13,7 @@
 ```{toctree}
 :maxdepth: 1
 
+2026-12-16-fa2-bf16-bounded-src
 2026-12-16-public-flash-window-nvrtc
 2026-12-16-cuda-python-scalar-division
 2026-12-12-cuda-bf16-two-step-training

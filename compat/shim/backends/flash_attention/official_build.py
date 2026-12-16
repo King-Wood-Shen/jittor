@@ -198,6 +198,9 @@ def _official_compiled_specs(root: pathlib.Path) -> set:
 def _official_flags() -> Tuple[List[str], List[str]]:
     # Match the native Torch Flash softmax rounding branch. Fusing score *
     # scale - max changes BF16 outputs and VJPs around cancellation.
+    # Keep NVCC default elementary-function/FTZ semantics too: fast-math
+    # changed a real decode split-KV BF16 rounding result and propagated to
+    # model logits even with precise division enabled.
     common = [
         "-O3",
         "-std=c++17",
@@ -214,7 +217,6 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
         "--expt-relaxed-constexpr",
         "--expt-extended-lambda",
-        "--use_fast_math",
         "--prec-div=true",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",

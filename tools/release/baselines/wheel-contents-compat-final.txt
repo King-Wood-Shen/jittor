@@ -1,6 +1,6 @@
 # Jittor wheel contents baseline (SHA-256 and exact archive member paths)
 # source-wheel: jittor_compat-2.0.2-py3-none-any.whl
-# source-wheel-sha256: 50ea32f4d523e904ba90272944c308aa1afe4ae1e4f4a09fb574ab4a000e311e
+# source-wheel-sha256: c97e645f834e989db71d4f6010e46b47d56450ccae46d9d212ce177204c4c6be
 # entries: 193
 # Regenerate only after reviewing every path and content change.
 47970d6ecfa5b44aec048a42fa76163e44859e9d1a41860e4b7afc6c3b377a43  jittor/compat/__init__.py
@@ -34,8 +34,8 @@ cdff5e361a349a614963994f8c80f7a077a41040bcc09525258b0bc86c904481  jittor/compat/
 628a7bfcb56edc4be2f41ddf71d071d9d6ebbfbc15a91dcab0c536b01c4e2e06  jittor/compat/shim/backends/__init__.py
 a1c909cbff77969d82e980d0b354fdab526beee063198338bf007344195e8e7a  jittor/compat/shim/backends/flash_attention/__init__.py
 ecef22d077da168fe92d9d203799bd8c1c2808180c4163770f79042c3de5fa5d  jittor/compat/shim/backends/flash_attention/adapter.py
-e987dc35f5af3346b036ae4287fb10b32b6d928442fafbdf907df5211d522012  jittor/compat/shim/backends/flash_attention/official_build.py
-3ca118d332cb1ef0971f3fbfec260e40a295e3135f29f98939503666ae496b73  jittor/compat/shim/backends/flash_attention/official_codegen.py
+5df7a02b5f074b576bfd9a9b938acb0a2a4590ab06bf0ba316237fef60bbdd3b  jittor/compat/shim/backends/flash_attention/official_build.py
+1f135ee807b5a9d914657eaa587125d5b5bd7118e59cb7136d541f1b174f4bf9  jittor/compat/shim/backends/flash_attention/official_codegen.py
 cefbfba0c628229fa1ca0bc7f379a5313a90bac83b737f4b6c2f388ac9da62bd  jittor/compat/shim/backends/flash_attention/packed.py
 0030225597ba2e3b066d6f4ccb5a6b26621dd0ecf068954815aba8f0a05cc98e  jittor/compat/shim/bootstrap.py
 02e8fe8e76ddee06a1206ac31fe2c190779432519ddf5cef8ce2286e7efa138f  jittor/compat/shim/build.py
@@ -191,7 +191,7 @@ f69465a72954ba1487b8686e817c32ba777a849d4a677cdace636f31e6ac399f  jittor/compat/
 d9791dccbb60d7b1bea4023fb674ae8f4c05e4f9032de0be862fca1b7a51029d  jittor/compat/triton/language.py
 e8bf4ccfcbd11260d8032f57562e639ca01d6d7974f1c3b6cb60c99fcb087c1e  jittor/compat/triton/launch.py
 bc1e90b623bea06d407bd6d695935f31ca35421b533b806e5b78ac0418225c34  jittor_compat-2.0.2.dist-info/METADATA
-17b0519b6ff21fadbf24b26ef2b19748d852d6e88d6493ab973fc347cf84f10d  jittor_compat-2.0.2.dist-info/RECORD
+117404df940af80095cb6c18243106db0ef7e3e8f6e8c03ed5949f522cab6ff7  jittor_compat-2.0.2.dist-info/RECORD
 2b6eb4118ce7cd7b09601406aa623c553c4476265836f0d9c16f5c061f7efcc0  jittor_compat-2.0.2.dist-info/WHEEL
 57cfa45e1d22d02aa0aa424ae39a2d31f27ae74b06ada5acc8682b579576e75a  jittor_compat-2.0.2.dist-info/entry_points.txt
 3f865d63bb10791f50d8d38258f2fef9f1366012a99e7ed8de0faf51e3a036ca  jittor_compat-2.0.2.dist-info/top_level.txt
