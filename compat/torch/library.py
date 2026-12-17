@@ -278,7 +278,7 @@ class _RegisteredOp:
                object.__getattribute__(self, "name"), name))
 
     def overloads(self):
-        names = ["default"]
+        names = ["default"] if self._schema is not None or self._implementations else []
         namespace = self._namespace_obj
         if namespace is not None:
             ops = object.__getattribute__(namespace, "_ops")
@@ -300,6 +300,9 @@ class _OpNamespace:
         with InstallTransaction._lock:
             ops = object.__getattribute__(self, "_ops")
             if name not in ops:
+                if "." in name:
+                    # An overload may be registered before any default kernel.
+                    self.get_or_create(name.split(".", 1)[0])
                 _set_item(ops, name, _RegisteredOp(
                     object.__getattribute__(self, "_namespace"), name, self))
             return ops[name]

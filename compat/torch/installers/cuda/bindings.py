@@ -1,5 +1,7 @@
 """Publish the stable CUDA API objects on an explicit installation target."""
 
+import operator
+
 from .api import (
     CUDAGraph,
     CUDAPluggableAllocator,
@@ -322,6 +324,8 @@ def _install_cuda(g, registry=None):
 
     if "torch._C" not in _modules:
         c_mod = _types.ModuleType("torch._C")
+        # The runtime has no compiled Intel XPU backend.
+        c_mod._has_xpu = False
         c_mod._TensorMeta = type(getattr(g, "Tensor", jt.Var))
         c_mod._get_tracing_state = _api_c_mod__get_tracing_state
         c_mod._log_api_usage_once = _api_c_mod__log_api_usage_once
@@ -436,11 +440,39 @@ def _install_cuda(g, registry=None):
     g.set_float32_matmul_precision = _set_float32_matmul_precision
 
 
+class _TorchApiVersion(str):
+    """Preserve the API label while comparing release components numerically."""
+
+    def _compare(self, other, operation):
+        from packaging.version import InvalidVersion, Version
+
+        if isinstance(other, (tuple, list)):
+            other = ".".join(map(str, other))
+        if not isinstance(other, (str, Version)):
+            return NotImplemented
+        try:
+            return operation(Version(str(self)), Version(str(other)))
+        except InvalidVersion:
+            return operation(str(self), str(other))
+
+    def __lt__(self, other):
+        return self._compare(other, operator.lt)
+
+    def __le__(self, other):
+        return self._compare(other, operator.le)
+
+    def __gt__(self, other):
+        return self._compare(other, operator.gt)
+
+    def __ge__(self, other):
+        return self._compare(other, operator.ge)
+
+
 def _install_version(g, registry=None):
     """Install torch.version for libraries that probe torch.cuda/hip versions."""
     _modules = registry_for(g, registry).module_map
     import types as _types
-    torch_api_version = "2.11.0"
+    torch_api_version = _TorchApiVersion("2.11.0")
     jittor_version = getattr(g, "__jittor_version__", getattr(g, "__version__", getattr(jt, "__version__", None)))
     g.__jittor_version__ = jittor_version
     g.__torch_version__ = torch_api_version
