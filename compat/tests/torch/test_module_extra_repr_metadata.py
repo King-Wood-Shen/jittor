@@ -10,6 +10,7 @@ from jittor.compat.torch.fidelity import Fidelity, fidelity_of
 
 def test_default_repr_owner_and_public_alias():
     assert PublicModule is torch.nn.Module
+    assert PublicModule.__module__ == "torch.nn.modules.module"
     assert torch.nn.Module.extra_repr is module_methods._module_extra_repr
     assert NativeModule.extra_repr is not module_methods._module_extra_repr
     assert torch.nn.Module().extra_repr() == ""

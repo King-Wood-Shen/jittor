@@ -219,7 +219,7 @@ class NNFrontendOwner:
             "__init__": module_init_tail,
         })
         self.Module = type("Module", (constructor_bridge,), {
-            "__module__": "torch.nn", "__slots__": (),
+            "__module__": "torch.nn.modules.module", "__slots__": (),
             "call_super_init": False,
             "_frontend_tensor_type": tensor_type, "_nn_frontend_owner": self,
             "_torch_native_module": self.native_module,
