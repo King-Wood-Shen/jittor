@@ -11,6 +11,7 @@ from ..core import _promote_pair
 
 _owner = import_module(__package__)
 _NativeVar = _owner.jt.Var
+_native_eq = _NativeVar.__eq__
 
 _DTYPE_BYTES = {
     "float64": 8, "float32": 4, "float16": 2, "bfloat16": 2,
@@ -2122,7 +2123,15 @@ def _api_ne(self, other):
     return _torch_ne(self, other)
 
 
+def _api_eq_alias(self, other):
+    if other is None:
+        return NotImplemented
+    return _native_eq(self, other)
+
+
 def _api_ne_alias(self, other):
+    if other is None:
+        return NotImplemented
     return _torch_ne(self, other)
 
 
