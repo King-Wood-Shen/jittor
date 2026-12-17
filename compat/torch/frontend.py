@@ -493,8 +493,17 @@ def rebuild_tensor(tensor_type, array, dtype, requires_grad, device=None):
 def deepcopy_tensor(value, memo):
     from copy import deepcopy
     from .tensor_object_state import TensorObjectState, get_tensor_object_state
-    result = rebuild_tensor(type(value), value.numpy(), _jittor_dtype_name(value.dtype),
-                            value.requires_grad, str(value.device))
+    if value.is_meta:
+        # A metadata-only holder has no array to read. Keep the frontend
+        # subtype without invoking the subclass constructor.
+        backend = type(value)._frontend_backend
+        with tensor_frontend(type(value), like=value):
+            result = backend.core.meta_empty(value.shape, _jittor_dtype_name(value.dtype))
+            result._jittor_torch_meta = True
+        result.requires_grad = bool(value.requires_grad)
+    else:
+        result = rebuild_tensor(type(value), value.numpy(), _jittor_dtype_name(value.dtype),
+                                value.requires_grad, str(value.device))
     memo[id(value)] = result
     state = _python_state(value)
     original_state = get_tensor_object_state(value)
