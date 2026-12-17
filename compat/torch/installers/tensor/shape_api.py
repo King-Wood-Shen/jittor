@@ -309,6 +309,10 @@ def _axis_reduce(name, self, *a, **k):
     return orig(self, *a, **k)
 
 
+def _torch_mean(input, *args, **kwargs):
+    return _plain_reduce('mean', input, *args, **kwargs)
+
+
 def _method_mean(self, *a, **k):
     return _plain_reduce('mean', self, *a, **k)
 

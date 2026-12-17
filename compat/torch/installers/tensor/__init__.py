@@ -1113,6 +1113,7 @@ from .shape_api import (
     _torch_view,
     _torch_view_base,
     _torch_size,
+    _torch_mean,
     _torch_sum,
     _torch_var_sum,
 )
@@ -1178,6 +1179,8 @@ def install_methods(ctx):
         if _ro is not None:
             _native_reductions[_rn] = _ro
             setattr(Var, _rn, _SHAPE_REDUCTION_APIS[_rn])
+    if "mean" in _native_reductions:
+        g.mean = _torch_mean
     # any/all: jittor's only accept a scalar `dim` (no `dims` tuple, no keepdims).
     # Support torch's tuple-of-dims and keepdim by reducing one dim at a time
     # (descending so earlier dim indices stay valid), keeping a length-1 axis when
