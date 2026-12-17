@@ -765,7 +765,11 @@ def _data_get(self):
         and not torch_mode
     ):
         return _native_data_descriptor.__get__(self, Var)
-    view = self._storage_data_alias()
+    if self.is_meta:
+        from ...frontend import tensor_make_subclass
+        view = tensor_make_subclass(Var, self, False)
+    else:
+        view = self._storage_data_alias()
     if getattr(self, "_torch_0d", False):
         view._torch_0d = True
     view._torch_data_owner = self

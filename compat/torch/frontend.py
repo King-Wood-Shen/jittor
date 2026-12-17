@@ -380,7 +380,15 @@ def tensor_make_subclass(cls, data, requires_grad=False):
     if not isinstance(data, backend.Var):
         raise TypeError("_make_subclass expects Tensor data")
     with tensor_frontend(cls, like=data):
-        value = backend.Var.detach(data)
+        if getattr(data, "is_meta", False):
+            # No storage exists to detach. A new holder preserves the same
+            # shape and dtype without adding a producer to the graph.
+            value = backend.core.meta_empty(data.shape, _jittor_dtype_name(data.dtype))
+            value._jittor_torch_meta = True
+            if getattr(data, "_torch_0d", False):
+                value._torch_0d = True
+        else:
+            value = backend.Var.detach(data)
     value.requires_grad = bool(requires_grad)
     return value
 
