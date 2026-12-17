@@ -15,7 +15,7 @@ def test_public_objects_identity_fidelity_and_pickle():
     families = (
         (torch.autograd, autograd, "torch.autograd", ("Function", "grad", "backward",
                                                      "set_detect_anomaly", "detect_anomaly")),
-        (torch.library, library, "torch.library", ("Library", "custom_op", "infer_schema",
+        (torch.library, library, "torch.library", ("Library", "custom_op", "define", "infer_schema",
          "register_fake", "impl", "register_kernel", "register_autograd", "opcheck",
          "get_ctx", "register_vmap", "register_torch_dispatch")),
         (torch.autograd.profiler, autograd, "torch.autograd.profiler",

@@ -9,6 +9,7 @@ from __future__ import absolute_import
 import collections
 import enum
 import inspect
+import re
 import types
 import typing
 from typing import Any, Optional, Tuple, cast
@@ -411,6 +412,22 @@ class Library:
         return None
 
 
+def define(qualname, schema, *, lib=None, tags=()):
+    """Define a namespaced operator in the current installation's dispatcher."""
+    if not isinstance(qualname, str) or qualname.count("::") != 1:
+        raise ValueError("expected a namespace::name operator identifier")
+    namespace, name = qualname.split("::")
+    if not namespace or not name or (lib is not None and lib.ns != namespace):
+        raise ValueError("operator and library namespaces must match")
+    if not re.fullmatch(r"\(.*\) -> .+", schema):
+        raise ValueError("expected an unnamed operator schema")
+    target = lib if lib is not None else Library(namespace, "FRAGMENT")
+    with InstallTransaction._lock:
+        if target._op(name)._schema is not None:
+            raise RuntimeError("operator %s is already defined" % qualname)
+        target.define(name + schema, tags=tags)
+
+
 def custom_op(name=None, fn=None, *args, **kwargs):
     """torch.library.custom_op -- a generic registration API.
 
@@ -458,8 +475,13 @@ def impl(qualname, dispatch_types, func=None, *, lib=None):
             raise ValueError("operator name must have the form namespace::name")
         namespace, name = qualname.split("::", 1)
         target = lib or Library(namespace, "FRAGMENT")
+        if dispatch_types is None:
+            target.impl(name, function, dispatch_key="CompositeExplicitAutograd")
+            return function
         keys = (dispatch_types,) if isinstance(dispatch_types, str) else tuple(dispatch_types)
         for key in keys:
+            key = {"cpu": "CPU", "cuda": "CUDA", "meta": "Meta",
+                   "default": "CompositeExplicitAutograd"}.get(key, key)
             target.impl(name, function, dispatch_key=key)
         return function
 
@@ -539,7 +561,7 @@ def install_torch_library(torch_module, modules):
         state = {"dispatcher": dispatcher, "torch_module": torch_module}
         ctx.state["library_api"] = state
     library_module = ctx.registry.ensure("torch.library")
-    for name in ("Library", "Tag", "custom_op", "infer_schema", "register_fake",
+    for name in ("Library", "Tag", "custom_op", "define", "infer_schema", "register_fake",
                  "register_kernel", "impl", "register_autograd",
                  "register_torch_dispatch", "register_vmap", "opcheck", "get_ctx"):
         setattr(library_module, name, globals()[name])
@@ -558,7 +580,7 @@ def install_torch_library(torch_module, modules):
     if torch_c is not None:
         torch_c.Tag = Tag
     register_api_bindings(library_module, "torch.library",
-                          ("Library", "Tag", "custom_op", "infer_schema", "register_fake",
+                          ("Library", "Tag", "custom_op", "define", "infer_schema", "register_fake",
                            "register_kernel", "impl", "register_autograd"),
                           Fidelity.APPROXIMATE,
                           "Context-owned dispatcher uses actual tensor CPU/CUDA residency and "
@@ -793,6 +815,6 @@ def make_infer_schema(torch_module):
     return infer_schema
 
 
-__all__ = ["Tag", "Library", "custom_op", "infer_schema", "register_fake",
+__all__ = ["Tag", "Library", "custom_op", "define", "infer_schema", "register_fake",
            "register_kernel", "impl", "register_autograd", "register_torch_dispatch",
            "register_vmap", "opcheck", "get_ctx", "install_torch_library", "make_infer_schema"]
