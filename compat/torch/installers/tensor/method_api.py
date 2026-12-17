@@ -789,6 +789,14 @@ def _data_set(self, value):
     # "reshape shape is invalid for input of size [x_items(0) == y_items(1152)]".
     # Native storage replacement preserves the Var, producer and gradient
     # policy; .data neither activates an accumulator nor writes old views.
+    # Matching metadata-only holders have no backing bytes to replace.
+    # Dispatching a storage update would try to detach a nonexistent buffer.
+    if (getattr(self, "_is_meta_storage", False)
+            and getattr(src, "_is_meta_storage", False)
+            and self.dtype == src.dtype and tuple(self.shape) == tuple(src.shape)
+            and self.stride() == src.stride()
+            and self.storage_offset() == src.storage_offset()):
+        return
     self._update(src, logical_write=False)
     self._torch_0d = getattr(src, "_torch_0d", False)
 
