@@ -162,6 +162,13 @@ def _interpolate(input=None, size=None, scale_factor=None,
     if input is None:
         input = _kw.pop("X")
     ac = False if align_corners is None else align_corners
+    if mode == "linear" and input.ndim == 3 and size is not None and scale_factor is None:
+        width = (size,) if isinstance(size, int) else tuple(size)
+        if len(width) != 1 or antialias or recompute_scale_factor:
+            raise ValueError("linear interpolation expects one explicit size without antialias or recomputation")
+        # A singleton height leaves only the width weights in bilinear resize.
+        return _jt_interpolate(input.unsqueeze(-2), size=(1, width[0]),
+                               mode="bilinear", align_corners=ac).squeeze(-2)
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
                            align_corners=ac, antialias=antialias)
