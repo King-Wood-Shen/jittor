@@ -2114,6 +2114,10 @@ def _api_clamp_alias(self, min=None, max=None, min_v=None, max_v=None):
     return _ip(self, _clamp(self, min, max, min_v, max_v))
 
 
+def _api_clamp_min_inplace(self, min):
+    return self.clamp_(min=min)
+
+
 def _api_ne(self, other):
     return _torch_ne(self, other)
 
