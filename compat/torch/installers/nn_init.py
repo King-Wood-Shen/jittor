@@ -146,6 +146,8 @@ def uniform_(tensor, a=0.0, b=1.0, generator=None, *, low=None, high=None):
 
 def zeros_(tensor):
     if _not_var(tensor): return tensor
+    if getattr(tensor, "is_meta", False):
+        return tensor
     return _assign(tensor, _jt2.zeros(tensor.shape, tensor.dtype))
 
 
@@ -168,6 +170,8 @@ def kaiming_uniform_(tensor, a=0, mode='fan_in',
 
 def ones_(tensor):
     if _not_var(tensor): return tensor
+    if getattr(tensor, "is_meta", False):
+        return tensor
     return _assign(tensor, _jt2.ones(tensor.shape, tensor.dtype))
 
 
@@ -177,6 +181,11 @@ def constant_(tensor, val=0.0, *, value=None):
             raise TypeError("constant_ received conflicting values for val and value")
         val = value
     if _not_var(tensor): return tensor
+    if getattr(tensor, "is_meta", False):
+        import numbers
+        if not isinstance(val, numbers.Number):
+            raise TypeError("constant_ expects a numeric scalar")
+        return tensor
     return _assign(tensor, _jt2.ones(tensor.shape, tensor.dtype) * val)
 
 
@@ -184,6 +193,13 @@ def trunc_normal_(tensor, mean=0.0, std=1.0, a=-2.0, b=2.0, generator=None):
     if generator is not None:
         raise NotImplementedError("trunc_normal_ has no native explicit-generator implementation")
     if _not_var(tensor): return tensor
+    if getattr(tensor, "is_meta", False):
+        # Validate the distribution without consuming the host RNG or
+        # allocating a real sample for a metadata-only parameter.
+        _initialization_dtype(tensor)
+        if float(std) < 0:
+            raise ValueError("scale < 0")
+        return tensor
     import numpy as _np
     # simple clamp of a normal sample (no scipy dependency)
     x = _np.random.normal(mean, std, tensor.shape).astype("float32")
