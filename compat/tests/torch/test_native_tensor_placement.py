@@ -337,3 +337,17 @@ def test_stack_positional_indices_with_cuda_ambient():
         assert pos.tolist() == [[0, 0, 0, 1, 1, 1], [0, 1, 2, 0, 1, 2]]
         assert torch.cat([t, w]).device.type == "cpu"
         assert torch.empty(1).is_cuda
+
+
+def test_cat_position_segments_across_device_scopes():
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    for source, ambient in (("cpu", "cuda"), ("cuda", "cpu")):
+        segments = [torch.arange(n, dtype=torch.int64, device=source).reshape(1, n).repeat(3, 1)
+                    for n in (15, 720, 12)]
+        with torch.device(ambient):
+            result = torch.cat(segments, dim=1)
+            assert result.device == segments[0].device
+            assert result.tolist() == [list(range(15)) + list(range(720)) + list(range(12))] * 3
+            assert torch.empty(1).device.type == ambient
