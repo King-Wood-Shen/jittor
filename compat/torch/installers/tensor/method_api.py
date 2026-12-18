@@ -1881,7 +1881,17 @@ def _tensor_pow(self, other):
     return _promoting_binary(self, other, '__pow__', False)
 
 
+def _detached_meta_float_scalar(value, scalar):
+    # Floating scalar arithmetic preserves the metadata of a detached operand.
+    # The CUDA reciprocal path would otherwise materialize a scalar on meta.
+    return (getattr(value, "_is_meta_storage", False)
+            and type(scalar) in (int, float) and not value.requires_grad
+            and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32", "float64"))
+
+
 def _tensor_rpow(self, other):
+    if _detached_meta_float_scalar(self, other):
+        return _to(self, device="meta", copy=True)
     if (_preserve_autocast_arithmetic()
             and _own_dtype_name(
                 self, get_install_context(_owner.jt).state["tensor_native_api"])
@@ -1892,6 +1902,8 @@ def _tensor_rpow(self, other):
 
 
 def _tensor_truediv(self, other):
+    if _detached_meta_float_scalar(self, other):
+        return _to(self, device="meta", copy=True)
     result = _cuda_python_scalar_true_division(self, other)
     if result is not None:
         return result
@@ -1904,6 +1916,8 @@ def _tensor_truediv(self, other):
 
 
 def _tensor_rtruediv(self, other):
+    if _detached_meta_float_scalar(self, other):
+        return _to(self, device="meta", copy=True)
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 7)
