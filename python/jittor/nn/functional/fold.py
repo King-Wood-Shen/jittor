@@ -4,7 +4,10 @@ import jittor as jt  # noqa: F401
 
 
 def unfold(X, kernel_size, dilation=1, padding=0, stride=1):
-    assert X.ndim == 4, f"unfold expects a 4-D input, got shape {X.shape}"
+    if X.ndim == 3:
+        columns = unfold(X.unsqueeze(0), kernel_size, dilation, padding, stride)
+        return columns.squeeze(0)
+    assert X.ndim == 4, f"unfold expects a 3-D or 4-D input, got shape {X.shape}"
     # Accept int OR (tuple/list) pairs -- torch passes lists, e.g. convbert's
     # nn.functional.unfold(kernel_size=[k, 1], padding=[(k-1)//2, 0]).
     _pair = lambda v: tuple(v) if isinstance(v, (tuple, list)) else (v, v)  # noqa: E731
