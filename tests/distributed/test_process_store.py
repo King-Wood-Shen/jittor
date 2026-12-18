@@ -274,6 +274,31 @@ class TestCrossProcessStores(unittest.TestCase):
                 self._run_pair(_INIT_METHOD_STORE, rank_envs)
 
 
+def _store_module():
+    spec = importlib.util.spec_from_file_location(
+        "jittor_store_under_test", STORE_SOURCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestFileStoreBusyTimeout(unittest.TestCase):
+    def test_large_timeout_keeps_sqlite_lock_waiting_enabled(self):
+        module = _store_module()
+        with tempfile.TemporaryDirectory() as directory:
+            for seconds, expected_ms in ((0.125, 125), (300, 300000),
+                                         (18000000, 2**31 - 1)):
+                with self.subTest(seconds=seconds):
+                    store = module.FileStore(
+                        os.path.join(directory, "store"), 2, timeout=seconds)
+                    try:
+                        self.assertEqual(store._timeout, seconds)
+                        row = store._connection.execute("PRAGMA busy_timeout").fetchone()
+                        self.assertEqual(row[0], expected_ms)
+                    finally:
+                        store.close()
+
+
 class TestHostnameRendezvous(unittest.TestCase):
     """A store must be reachable at the hostname the caller passes.
 
@@ -286,21 +311,13 @@ class TestHostnameRendezvous(unittest.TestCase):
     """
 
     @staticmethod
-    def _store_module():
-        spec = importlib.util.spec_from_file_location(
-            "jittor_store_under_test", STORE_SOURCE)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    @staticmethod
     def _free_port():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             return sock.getsockname()[1]
 
     def test_server_binds_an_address_the_client_dials(self):
-        module = self._store_module()
+        module = _store_module()
         port = self._free_port()
         store = module.TCPStore("localhost", port, 1, True, timeout=10)
         try:
@@ -332,7 +349,7 @@ class TestStoreClose(unittest.TestCase):
     """
 
     def test_a_new_store_on_the_port_of_a_closed_one_is_the_one_reached(self):
-        module = TestHostnameRendezvous._store_module()
+        module = _store_module()
         port = TestHostnameRendezvous._free_port()
         first = module.TCPStore("127.0.0.1", port, 1, True, timeout=5)
         first.set("generation", b"first")

@@ -12,6 +12,9 @@ from urllib.parse import parse_qs, urlparse
 
 
 _DEFAULT_TIMEOUT_SECONDS = 300.0
+# sqlite3_busy_timeout takes a signed int in milliseconds. On some Python
+# versions a larger value wraps and disables lock waiting entirely.
+_SQLITE_MAX_BUSY_SECONDS = (2**31 - 1) / 1000
 
 
 def _timeout_seconds(timeout):
@@ -456,7 +459,8 @@ class FileStore(Store):
         self.world_size = 1 if world_size is None else int(world_size)
         self._timeout = _timeout_seconds(timeout)
         self._connection = sqlite3.connect(
-            self.path, timeout=self._timeout, isolation_level=None,
+            self.path, timeout=min(self._timeout, _SQLITE_MAX_BUSY_SECONDS),
+            isolation_level=None,
             check_same_thread=False,
         )
         self._connection.execute(
