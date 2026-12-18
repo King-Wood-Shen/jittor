@@ -11,6 +11,9 @@ namespace jittor {
 // @pyjt(_materialize_remat_outputs)
 vector<VarHolder*> materialize_remat_outputs(const vector<VarHolder*>& outputs);
 
+// @pyjt(_sync_external_operands)
+void sync_external_operands(const vector<VarHolder*>& operands, bool device_sync);
+
 struct RematerializationOwnerFrame;
 
 // Private construction recording and exact native topology ownership. Closing

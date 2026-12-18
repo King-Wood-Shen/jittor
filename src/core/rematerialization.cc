@@ -365,6 +365,18 @@ bool rematerialization_allows_release(Var* value) {
     return owner_allows_release(value);
 }
 
+void sync_external_operands(const vector<VarHolder*>& operands, bool device_sync) {
+    if (!rematerialization_has_recording_owner()) {
+        sync(operands, device_sync, true);
+        return;
+    }
+    // External writes have no graph node to replay. Finish just the requested
+    // inputs and destinations under the caller's policy before lending their
+    // pointers. Do not sweep unrelated leaves from the recorded region.
+    RematerializationCallbackScope boundary;
+    sync(operands, true, false);
+}
+
 vector<VarHolder*> materialize_remat_outputs(const vector<VarHolder*>& outputs) {
     // Match ordinary executor entry ordering; do not hold its entry lock while
     // waiting for a previous async submission to release that lock.

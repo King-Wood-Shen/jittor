@@ -956,3 +956,22 @@ def test_owner_explicit_cuda_generator_keeps_its_issue_order_contract():
     finally:
         lease.close()
         lease.release()
+
+
+def test_external_write_survives_recorded_consumers():
+    replacement = torch.full((4,), 7., device="cuda")
+    replacement.sync(True, False)
+    lease = jt.core._RematerializationLease(True)
+    try:
+        dest = torch.ones_like(replacement) + 1
+        jt.core._sync_external_operands([dest], False)
+        # Model an external kernel writing the borrowed pointer, without a
+        # producer edge from the replacement into the recorded calculation.
+        dest._copy_into(replacement, False)
+        before = lease.pin_count()
+        result, = materialize(dest * 3)
+        assert lease.pin_count() > before
+        np.testing.assert_array_equal(snapshot(result), np.full(4, 21.))
+    finally:
+        lease.close()
+        lease.release()
