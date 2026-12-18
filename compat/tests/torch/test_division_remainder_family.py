@@ -42,6 +42,16 @@ class _FamilyChecks(object):
         tensor = torch.tensor(array)
         return tensor.cuda() if self.device == "cuda" else tensor
 
+    def test_signed_right_shift_unpack(self):
+        packed = np.array([-2147483648, -1, 0, 0x76543210], dtype=np.int32)[:, None]
+        shifts = np.arange(0, 32, 4, dtype=np.int32)[None, :]
+        values = self._tensor(packed).expand(-1, 8)
+        result = torch.bitwise_right_shift(values, self._tensor(shifts))
+        self.assertEqual(result.dtype, torch.int32)
+        np.testing.assert_array_equal(result.cpu().numpy(), packed >> shifts)
+        nibbles = torch.bitwise_and(result.to(torch.int8), 15)
+        np.testing.assert_array_equal(nibbles.cpu().numpy(), (packed >> shifts) & 15)
+
     def _check(self, got, want, label):
         got = np.asarray(got.cpu().numpy(), dtype="float64")
         want = np.asarray(want, dtype="float64")

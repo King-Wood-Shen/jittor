@@ -20,6 +20,11 @@ def reciprocal(x):
     return 1.0 / x
 
 
+def bitwise_right_shift(input, other):
+    """Use the native integer shift, including signed broadcast operands."""
+    return input >> other
+
+
 def remainder(input, other):
     """Floored remainder: the result takes the sign of ``other``.
 

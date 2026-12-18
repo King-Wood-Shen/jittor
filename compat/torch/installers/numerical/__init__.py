@@ -300,7 +300,15 @@ _RECIPROCAL_FIDELITY_DETAIL = (
 
 from .elementwise import reciprocal
 
-from .elementwise import remainder
+from .elementwise import bitwise_right_shift, remainder
+
+register_fidelity(
+    "torch.bitwise_right_shift",
+    bitwise_right_shift,
+    Fidelity.APPROXIMATE,
+    "native integer right shift for supported operands and shift counts; "
+    "out= is not supported",
+)
 
 register_fidelity(
     "torch.remainder",
@@ -1267,6 +1275,7 @@ def install(ctx):
     _bind_missing(g, "diff", diff)
     _bind_missing(g, "trapz", trapz)
     _bind_missing(g, "trapezoid", trapezoid)
+    _bind_missing(g, "bitwise_right_shift", bitwise_right_shift)
     _bind_missing(g, "remainder", remainder)
     g.repeat_interleave = repeat_interleave
     _bind_missing(g, "autocast", autocast)

@@ -470,6 +470,10 @@ def _install_functional(ctx):
     from .dropout import dropout as _torch_dropout
     F.dropout = _torch_dropout
 
+    # Torch exposes this runtime annotation via functional star imports.
+    F.DType = int
+    if "__all__" in vars(F) and "DType" not in F.__all__:
+        F.__all__ = (*F.__all__, "DType")
     nn.functional = F
     g.nn.functional = nn.functional
     if not hasattr(nn.functional, "cosine_similarity") and hasattr(nn, "cosine_similarity"):
