@@ -822,7 +822,14 @@ class Module:
         # re-enabled sub-params (LoRA adapters) and upstream trainables. Freezing is
         # enforced at the parameter level (see Module.requires_grad_).
         fhooks = self._hooks("_forward_hooks")
-        fhooks = list(fhooks.values()) if fhooks else []
+        if fhooks:
+            with_kw = self.__dict__.get("_forward_hooks_with_kwargs", {})
+            always_call = self.__dict__.get("_forward_hooks_always_called", {})
+            # Preserve hook tables deserialized from older Jittor modules.
+            fhooks = [(fn, {"with_kwargs": k in with_kw, "always_call": k in always_call})
+                      if callable(fn) else fn for k, fn in fhooks.items()]
+        else:
+            fhooks = []
         try:
             ret = self._dispatch_call(*args, **kw)
         except BaseException:
@@ -871,12 +878,28 @@ class Module:
         ``None`` for the output). Returns a handle whose ``.remove()`` detaches
         this hook and only this hook.
         '''
-        # NB: don't call bool() here -- the torch-compat layer rebinds the name
-        # ``bool`` in this module's globals to a dtype object; use truthiness.
-        return self._add_hook(
-            "_forward_hooks", func, prepend=prepend,
-            with_kwargs=True if with_kwargs else False,
-            always_call=True if always_call else False)
+        # Model loaders merge these ordered tables by key. Keep callables
+        # separate from their flags, including after a table is reassigned.
+        hooks = self._hooks("_forward_hooks", create=True)
+        key = next(Module._hook_serial)
+        while key in hooks:
+            key = next(Module._hook_serial)
+        hooks[key] = func
+        tables = [hooks]
+        for flag, name in ((with_kwargs, "_forward_hooks_with_kwargs"),
+                           (always_call, "_forward_hooks_always_called")):
+            if flag:
+                table = self._hooks(name, create=True)
+                table[key] = True
+                tables.append(table)
+        if prepend:
+            for table in tables:
+                table.move_to_end(key, last=False)
+
+        def remove():
+            for table in tables:
+                table.pop(key, None)
+        return _RemovableHandle(remove)
 
     def remove_forward_hook(self):
         ''' Removes EVERY forward hook on this module.
@@ -884,7 +907,8 @@ class Module:
         jittor's documented spelling, kept as-is. To drop one hook, use the
         handle its ``register_forward_hook`` returned.
         '''
-        self.__dict__.pop("_forward_hooks", None)
+        for name in ("_forward_hooks", "_forward_hooks_with_kwargs", "_forward_hooks_always_called"):
+            self.__dict__.pop(name, None)
 
     def register_pre_forward_hook(self, func):
         ''' Register a forward function hook that will be called before Module.execute.
@@ -1218,6 +1242,8 @@ Returns a handle that removes both halves.
 
     def __setattr__(self, key, value):
         attributes = self.__dict__
+        if key == "_forward_hooks":
+            attributes["_hook_table_created"] = True
         if value is None and isinstance(attributes.get(key), Module):
             attributes.setdefault("_module_none_names", set()).add(key)
         elif value is not None:
@@ -1241,6 +1267,8 @@ Returns a handle that removes both halves.
         object.__setattr__(self, key, value)
 
     def __getattr__(self, key):
+        if key in ("_forward_hooks", "_forward_hooks_with_kwargs", "_forward_hooks_always_called"):
+            return self._hooks(key, create=True)
         return object.__getattribute__(self, key)
 
     def register_buffer(self, key, value=None, persistent=True, **kwargs):

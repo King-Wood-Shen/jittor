@@ -322,3 +322,27 @@ class TestWithKwargs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestForwardTableMerge(unittest.TestCase):
+    def test_merge_reindexed_hooks_with_kwargs(self):
+        from collections import OrderedDict
+        a, b, target = Twice(), Twice(), Twice()
+        self.assertFalse(a._forward_hooks)
+        handle = a.register_forward_hook(lambda m, x, kw, y: y + 1, with_kwargs=True)
+        b.register_forward_hook(lambda m, x, y: y * 3)
+        hooks, flags = OrderedDict(), OrderedDict()
+        for module in (a, b):
+            for key, hook in module._forward_hooks.items():
+                self.assertTrue(callable(hook))
+                new = len(hooks)
+                hooks[new] = hook
+                if key in module._forward_hooks_with_kwargs:
+                    flags[new] = True
+        target._forward_hooks = hooks
+        target._forward_hooks_with_kwargs = flags
+        handle.remove()
+        self.assertFalse(a._forward_hooks_with_kwargs)
+        np.testing.assert_array_equal(target(_x()).numpy(), [9, 9, 9])
+        target.remove_forward_hook()
+        np.testing.assert_array_equal(target(_x()).numpy(), [2, 2, 2])
