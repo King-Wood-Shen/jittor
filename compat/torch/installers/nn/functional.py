@@ -342,6 +342,11 @@ def _install_functional(ctx):
                 setattr(F, fname, fobj)
     else:
         F = nn.functional
+    # PyTorch exposes both names to wildcard imports. Its runtime annotation
+    # alias is int, even though type checkers see torch.types._dtype.
+    import math
+    F.DType = int
+    F.math = math
     if hasattr(nn, "relu"): F.relu = nn.relu
     _jt_conv1d = nn.conv1d
     _jt_conv2d = nn.conv2d
