@@ -2147,6 +2147,11 @@ def _random_inplace(self, draw, *parameters, generator=None):
         if self._view_base_is_trainable_leaf():
             raise RuntimeError("a view of a leaf Variable that requires grad is being used in an in-place operation.")
     value = draw(self, *parameters, generator=generator)
+    if value is self and self.is_meta:
+        # The sampler validated its arguments without drawing any values.
+        # A metadata-only destination has no storage to write back to.
+        self._check_inplace_autograd()
+        return self
     if tracks_grad:
         # Overwriting a non-leaf has a zero derivative through its old graph.
         # As in zero_(), selection clears even NaN/Inf without multiplying by 0.
