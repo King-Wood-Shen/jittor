@@ -369,7 +369,8 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
         if (packed_low_level is not None and simple_varlen and not needs_grad
                 and dropout == 0.0 and not return_attn_probs):
             return _call_packed(packed_low_level.varlen_fwd,
-                q, k, v, cu_seqlens_q, cu_seqlens_k,
+                q.contiguous(), k.contiguous(), v.contiguous(),
+                cu_seqlens_q, cu_seqlens_k,
                 int(max_seqlen_q), int(max_seqlen_k),
                 float(softmax_scale), bool(causal), wl, wr)
         if needs_grad:

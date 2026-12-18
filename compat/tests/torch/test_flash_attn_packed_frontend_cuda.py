@@ -183,3 +183,23 @@ def test_native_input_respects_explicit_outer_torch_scope(tmp_path, monkeypatch)
             assert type(jt.zeros((1,), dtype='bfloat16')) is torch.Tensor
         assert len(calls) == 1
         assert_native_restored(before)
+
+
+def test_varlen_qkv_unbound_views(tmp_path, monkeypatch):
+    require_cuda()
+    with torch.no_grad(), forbid_backend_fallbacks():
+        module, _ = backend(tmp_path, monkeypatch)
+        values = torch.arange(5 * 3 * 2 * 64, device="cuda").reshape(5, 3, 2, 64).bfloat16()
+        expected = values.float().cpu().numpy().copy()
+        views = values.permute(1, 0, 2, 3).unbind(0)
+        cu = torch.tensor([0, 5], dtype=torch.int32, device="cuda")
+
+        def check_layout(q, k, v, *args):
+            for i, value in enumerate((q, k, v)):
+                assert value.is_contiguous()
+                np.testing.assert_array_equal(value.float().cpu().numpy(), expected[:, i])
+            return q
+
+        monkeypatch.setattr(module._flashattn_jittor_packed_low_level, "varlen_fwd", check_layout)
+        result = module.flash_attn_varlen_func(*views, cu, cu, 5, 5)
+        assert result.is_contiguous()
