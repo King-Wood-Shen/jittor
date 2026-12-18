@@ -780,10 +780,9 @@ def _data_get(self):
         and not torch_mode
     ):
         return _native_data_descriptor.__get__(self, Var)
-    if getattr(self, "_is_meta_storage", False):
-        # Metadata has no bytes to alias. Keep .data detached and independent.
-        view = self.to(device="meta", copy=True)
-        view.requires_grad = False
+    if self.is_meta:
+        from ...frontend import tensor_make_subclass
+        view = tensor_make_subclass(Var, self, False)
     else:
         view = self._storage_data_alias()
     if getattr(self, "_torch_0d", False):
