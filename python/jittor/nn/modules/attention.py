@@ -88,6 +88,11 @@ class MultiheadAttention(jt.Module):
         self.bias_v = jt.empty((1, 1, embed_dim), dtype=dtype_name) if add_bias_kv else None
         self.add_zero_attn = add_zero_attn
         self._reset_parameters(dtype_name)
+        # Linear initialization and dtype casts may record arithmetic edges.
+        # The projection owns leaf parameters even if a caller skips post-init.
+        self.out_proj.weight = jt.nn.Parameter(self.out_proj.weight)
+        if self.out_proj.bias is not None:
+            self.out_proj.bias = jt.nn.Parameter(self.out_proj.bias)
 
     def _reset_parameters(self, dtype_name="float32"):
         if self._qkv_same_embed_dim:
