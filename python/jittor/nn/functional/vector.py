@@ -62,6 +62,11 @@ def normalize(input, p=2, dim=1, eps=1e-12):
         >>> x = jt.randn(3, 4)
         >>> y = nn.normalize(x, dim=1)
     '''
+    if (getattr(input, "_is_meta_storage", False) and not input.requires_grad
+            and p == 2 and isinstance(dim, int) and -input.ndim <= dim < input.ndim
+            and str(input.dtype) in ("float16", "bfloat16", "float32", "float64")):
+        # L2 normalization preserves floating shape and dtype on detached meta inputs.
+        return input.to(device="meta", copy=True)
     if p == 2:
         norm = (input * input).sum(dim, keepdims=True).sqrt()
     elif p == 1:

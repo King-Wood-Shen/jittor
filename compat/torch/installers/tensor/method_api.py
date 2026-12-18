@@ -765,6 +765,9 @@ def _data_get(self):
         and not torch_mode
     ):
         return _native_data_descriptor.__get__(self, Var)
+    if getattr(self, "_is_meta_storage", False):
+        # No bytes to alias. The data handle has independent grad metadata.
+        return _to(self, device="meta", copy=True).stop_grad()
     view = self._storage_data_alias()
     if getattr(self, "_torch_0d", False):
         view._torch_0d = True
@@ -785,6 +788,11 @@ def _data_set(self, value):
     # "reshape shape is invalid for input of size [x_items(0) == y_items(1152)]".
     # Native storage replacement preserves the Var, producer and gradient
     # policy; .data neither activates an accumulator nor writes old views.
+    if (getattr(self, "_is_meta_storage", False) and getattr(src, "_is_meta_storage", False)
+            and tuple(self.shape) == tuple(src.shape) and self.dtype == src.dtype
+            and self.stride() == src.stride()):
+        # Rebinding identical metadata has no storage or version effect.
+        return
     self._update(src, logical_write=False)
     self._torch_0d = getattr(src, "_torch_0d", False)
 
@@ -2135,6 +2143,8 @@ def _random_inplace(self, draw, *parameters, generator=None):
         if self._view_base_is_trainable_leaf():
             raise RuntimeError("a view of a leaf Variable that requires grad is being used in an in-place operation.")
     value = draw(self, *parameters, generator=generator)
+    if value is self and getattr(self, "_is_meta_storage", False):
+        return self
     if tracks_grad:
         # Overwriting a non-leaf has a zero derivative through its old graph.
         # As in zero_(), selection clears even NaN/Inf without multiplying by 0.
