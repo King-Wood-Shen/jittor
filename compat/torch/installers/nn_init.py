@@ -145,7 +145,9 @@ def uniform_(tensor, a=0.0, b=1.0, generator=None, *, low=None, high=None):
 
 
 def zeros_(tensor):
-    if _not_var(tensor): return tensor
+    # A meta parameter has shape and dtype but no destination storage.
+    if _not_var(tensor) or getattr(tensor, "is_meta", False):
+        return tensor
     return _assign(tensor, _jt2.zeros(tensor.shape, tensor.dtype))
 
 
