@@ -15,6 +15,18 @@ import numpy as np
 
 
 class TestRepeatOp(unittest.TestCase):
+    def test_tensor_repeat_counts(self):
+        data = np.arange(6, dtype=np.float32).reshape(3, 2)
+        x = jt.array(data)
+        count = jt.array([4]).int64()
+        for args in ((count, 1), ([count, 1],)):
+            y = x.repeat(*args)
+            np.testing.assert_array_equal(y.numpy(), np.tile(data, (4, 1)))
+        np.testing.assert_array_equal(jt.grad(y.sum(), x).numpy(), np.full_like(data, 4))
+        for invalid in (jt.array([1.5]), jt.array([1, 2])):
+            with self.assertRaises(TypeError):
+                x.repeat(invalid, 1)
+
     def test_repeat(self):
         np_a = np.arange(5)
         jt_a = jt.array(np_a)
