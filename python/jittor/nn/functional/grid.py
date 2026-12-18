@@ -256,6 +256,14 @@ def grid_sampler_2d(X, grid, mode, padding_mode, align_corners):
     cid = jt.index(shape, dim=1)
     nid = jt.index(shape, dim=0)
 
+    if mode == "bicubic" and padding_mode == "border":
+        # Clamp the four taps per axis, not the fractional sample coordinates.
+        x = grid_sampler_unnormalize(x, inp_W, align_corners)
+        y = grid_sampler_unnormalize(y, inp_H, align_corners)
+        xid = x.reindex(shape, ["i0", "i2", "i3"])
+        yid = y.reindex(shape, ["i0", "i2", "i3"])
+        return _interpolate(X, yid, xid, [nid, cid], mode)
+
     x = jt.nn.grid_sampler_compute_source_index(x, inp_W, padding_mode, align_corners)
     y = jt.nn.grid_sampler_compute_source_index(y, inp_H, padding_mode, align_corners)
     xid = x.reindex(shape, ["i0", "i2", "i3"])
@@ -294,8 +302,9 @@ def grid_sample(
     padding_mode="zeros",
     align_corners=False,
 ):
-    assert mode in ["bilinear", "nearest"], (
-        f"grid_sample mode must be bilinear or nearest, got {mode!r}"
+    bicubic_border = mode == "bicubic" and input.ndim == 4 and padding_mode == "border"
+    assert mode in ["bilinear", "nearest"] or bicubic_border, (
+        f"grid_sample requires bilinear, nearest or 2D bicubic with border padding, got {mode!r}"
     )
     assert padding_mode in ["zeros", "border", "reflection"], (
         f"grid_sample padding_mode must be zeros, border or reflection, got {padding_mode!r}"
