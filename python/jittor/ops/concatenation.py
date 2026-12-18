@@ -36,7 +36,7 @@ def _placement_scope(x):
     if fn is None:
         from .._core.var import placement_scope_like as fn
         _placement_scope_like = fn
-    return fn(x)
+    return fn(x, override=True)
 
 
 @contextmanager
@@ -95,7 +95,10 @@ def _empty_where_the_inputs_are(x, shape, dtype):
     jt = _jt()
     core = jt.core
     device_id = int(x.device_id)
-    if ((int(x.placement_backend) < 0 or core._current_tensor_placement() is not None)
+    # A CUDA forward can stack host position indices. Concat has no device
+    # argument, so its scratch allocation must follow those indices.
+    backend = int(x.placement_backend)
+    if ((backend < 0 or core._current_tensor_placement() == (backend, max(device_id, 0)))
             and (device_id < 0 or device_id == int(jt.current_device()))):
         return jt.empty(shape, dtype=dtype)
     with _allocate_where_the_inputs_are(x):
