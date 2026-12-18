@@ -2037,11 +2037,19 @@ def _api_add(self, o, alpha=1):
 
 def _scaled_add_inplace(self, term, value):
     from numbers import Number
-    from ..core import can_cast
 
     if not isinstance(value, Number):
         raise TypeError("value must be a number")
-    result = self + term * value
+    return _write_binary_result(self, self + term * value)
+
+
+def _api_bitwise_or_inplace(self, other):
+    return _write_binary_result(self, self | other)
+
+
+def _write_binary_result(self, result):
+    from ..core import can_cast
+
     if tuple(result.shape) != tuple(self.shape):
         raise RuntimeError("in-place output shape cannot expand to the broadcast shape")
     if not can_cast(result.dtype, self.dtype):
