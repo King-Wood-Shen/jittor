@@ -1,6 +1,7 @@
 """FlashAttention official build implementation."""
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+import os
 import pathlib
 from types import ModuleType
 from typing import List, Optional, Tuple
@@ -222,6 +223,12 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
         "-DUNFUSE_FMA",
     ]
+    # The external flash-attn wheel uses different math flags than Torch SDPA.
+    # Both build directories include the returned flags in their cache keys.
+    if os.environ.get("JITTOR_FLASH_ATTN_EXTERNAL_WHEEL_MATH") == "1":
+        common.remove("-DUNFUSE_FMA")
+        cuda.remove("-DUNFUSE_FMA")
+        cuda[cuda.index("--prec-div=true")] = "--use_fast_math"
     return common, cuda
 
 
