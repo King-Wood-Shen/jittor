@@ -17,6 +17,17 @@ class TestInterpolateTensorSize(unittest.TestCase):
         self.assertEqual(y.dtype, x.dtype)
         self.assertTrue(torch.equal(y, interpolate(x, size=(26, 46), **opts)))
 
+        reference = interpolate(x.float(), size=(26, 46), **opts).to(x.dtype)
+        self.assertTrue(torch.equal(y, reference))
+
+    def test_bilinear_gradient(self):
+        for dtype in (torch.float16, torch.bfloat16):
+            x = torch.ones((1, 1, 2, 2), device="cuda", dtype=dtype, requires_grad=True)
+            y = interpolate(x, size=(4, 4), mode="bilinear", align_corners=False)
+            self.assertEqual(y.dtype, dtype)
+            y.float().sum().backward()
+            self.assertTrue(torch.equal(x.grad, torch.full_like(x, 4)))
+
     def test_invalid_sizes(self):
         x = torch.ones((1, 1, 2, 2), device="cuda")
         for size in (2.5, [2, 3]):

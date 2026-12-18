@@ -177,9 +177,15 @@ def _interpolate(input=None, size=None, scale_factor=None,
         size = tuple(_interpolation_size(d) for d in size)
     else:
         size = _interpolation_size(size)
-    return _jt_interpolate(input, size=size,
-                           scale_factor=scale_factor, mode=mode,
-                           align_corners=ac, antialias=antialias)
+    result = _jt_interpolate(input, size=size, scale_factor=scale_factor,
+                             mode=mode, align_corners=ac, antialias=antialias)
+    # Bilinear coordinates and products accumulate in float32. Round once
+    # at the public boundary, including for channels-last position grids.
+    if mode == "bilinear" and result.dtype != input.dtype:
+        dtype = _jittor_dtype_name(input.dtype)
+        if dtype in ("float16", "bfloat16"):
+            return result.cast(dtype)
+    return result
 
 
 def _cross_entropy(input, target, weight=None, size_average=None,
