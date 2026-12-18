@@ -510,6 +510,17 @@ _CONCRETE = {"InterpolationMode": InterpolationMode, "ImageReadMode": ImageReadM
              "CenterCrop": CenterCrop}
 
 
+def _box_area(boxes):
+    """Area of XYXY boxes, upcasting before subtraction and multiplication."""
+    import torch
+    if boxes.is_floating_point():
+        if boxes.dtype not in (torch.float32, torch.float64):
+            boxes = boxes.float()
+    elif boxes.dtype not in (torch.int32, torch.int64):
+        boxes = boxes.int()
+    return (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+
+
 class _AnyModule(types.ModuleType):
     __path__ = []   # makes it a package so submodule imports descend
     def __getattr__(self, name):
@@ -551,6 +562,9 @@ _utils = _UtilsModule("torchvision.utils")
 models = _models
 utils = _utils
 transforms = _module_for_name("torchvision.transforms")
+ops = _module_for_name("torchvision.ops")
+ops.boxes = _module_for_name("torchvision.ops.boxes")
+ops.box_area = ops.boxes.box_area = _box_area
 sys.modules.setdefault("torchvision.models", _models)
 sys.modules.setdefault("torchvision.utils", _utils)
 sys.modules.setdefault("torchvision.transforms", transforms)
