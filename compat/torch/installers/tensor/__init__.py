@@ -699,8 +699,38 @@ def _bind_fast_cat():
     return _FAST_CAT
 
 
+def _cat_detached_meta(tensors, dim):
+    # A factory result may carry a meta marker while a converted tensor has
+    # no storage at all. Neither contributes data to a metadata-only result.
+    first = tensors[0]
+    shape = list(first.shape)
+    rank = len(shape)
+    if not -rank <= dim < rank:
+        return NotImplemented
+    dim %= rank
+    dtype = _var_dtype_name(first)
+    shape[dim] = 0
+    for t in tensors:
+        if (not isinstance(t, jt.Var) or not t.is_meta or t.requires_grad
+                or _var_dtype_name(t) != dtype or t.ndim != rank):
+            return NotImplemented
+        if any(size != shape[i] for i, size in enumerate(t.shape) if i != dim):
+            return NotImplemented
+        shape[dim] += t.shape[dim]
+    with tensor_frontend(compatibility_owner(jt).Var):
+        result = jt.core.meta_empty(shape, dtype)
+    result.requires_grad = False
+    result._jittor_torch_meta = True
+    return result
+
+
 def cat(tensors, dim=0, out=None, axis=None):
     if out is None and axis is None and type(dim) is int:
+        if (type(tensors) in (tuple, list) and tensors
+                and isinstance(tensors[0], jt.Var) and getattr(tensors[0], "is_meta", False)):
+            meta = _cat_detached_meta(tensors, dim)
+            if meta is not NotImplemented:
+                return meta
         fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
         if fast is not NotImplemented:
             return _cat_grad_result(fast, tensors)

@@ -22,3 +22,16 @@ def test_clone_detached_rotary_buffer():
         if device != "meta":
             y.zero_()
             assert x.sum().item() == 6 and y.sum().item() == 0
+
+
+def test_proportional_rope_buffers():
+    with torch.device("meta"):
+        x = torch.arange(0, 128, 2, dtype=torch.int64).to(dtype=torch.float)
+        freq = 1.0 / (10000.0 ** (x / 512))
+        zeros = torch.zeros(192, dtype=torch.float32)
+        y = torch.cat((freq, zeros), dim=-1)
+        before = y
+        y /= 1.0
+        assert y is before and y.is_meta and not y.requires_grad
+        assert tuple(y.shape) == (256,) and y.dtype == torch.float32
+        assert y.data_ptr() == 0

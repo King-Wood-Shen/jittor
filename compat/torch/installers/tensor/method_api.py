@@ -2109,6 +2109,8 @@ def _api_mul(self, o):
 
 
 def _api_div(self, o):
+    if _detached_meta_float_scalar(self, o):
+        return self
     return _ip(self, self / o, preserve_storage=True)
 
 
