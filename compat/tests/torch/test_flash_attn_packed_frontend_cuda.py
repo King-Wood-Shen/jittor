@@ -183,3 +183,22 @@ def test_native_input_respects_explicit_outer_torch_scope(tmp_path, monkeypatch)
             assert type(jt.zeros((1,), dtype='bfloat16')) is torch.Tensor
         assert len(calls) == 1
         assert_native_restored(before)
+
+
+def test_direct_dense_transposed_qkv(tmp_path, monkeypatch):
+    require_cuda()
+    with torch.no_grad(), forbid_backend_fallbacks():
+        module, _ = backend(tmp_path, monkeypatch)
+        source = torch.arange(2 * 3 * 64, device='cuda').reshape(1, 2, 3, 64).bfloat16()
+        view = source.transpose(1, 2)
+        expected = view.float().cpu().numpy().copy()
+
+        def check_layout(q, k, v, *args):
+            for value in (q, k, v):
+                assert value.is_contiguous()
+                np.testing.assert_array_equal(value.float().cpu().numpy(), expected)
+            return q
+
+        monkeypatch.setattr(module._flashattn_jittor_packed_low_level, 'fwd', check_layout)
+        result = module.flash_attn_func(view, view, view)
+        assert result.is_contiguous()

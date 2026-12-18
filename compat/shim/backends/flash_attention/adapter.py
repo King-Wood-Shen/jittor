@@ -273,7 +273,10 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
         _check_dropout_backward(q, dropout, needs_grad)
         if (packed_low_level is not None and not needs_grad and dropout == 0.0
                 and not return_attn_probs):
-            return _call_packed(packed_low_level.fwd, q, k, v, float(softmax_scale), bool(causal), wl, wr)
+            # Transposed views can expose logical strides after the bridge
+            # materializes dense storage. Give the direct kernel matching strides.
+            return _call_packed(packed_low_level.fwd, q.contiguous(), k.contiguous(),
+                                v.contiguous(), float(softmax_scale), bool(causal), wl, wr)
         if needs_grad:
             return _DenseNativeAttention(
                 dropout, softmax_scale, causal, wl, wr, deterministic,
