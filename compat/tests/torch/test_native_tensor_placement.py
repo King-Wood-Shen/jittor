@@ -306,3 +306,20 @@ def test_a_numpy_code_operator_on_explicit_cuda_inputs_gets_device_arrays():
     tail = finished.stdout[-3000:]
     assert finished.returncode == 0, tail
     assert {"REFUSED", "RAN"} & set(finished.stdout.splitlines()), tail
+
+
+def test_unique_consecutive_cuda_window_boundaries():
+    import pytest
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    x = torch.tensor([0, 4, 4, 8, 8, 8, 12], device="cuda", dtype=torch.int32)
+    with torch.device("cpu"):
+        assert torch.unique_consecutive(x).tolist() == [0, 4, 8, 12]
+        out, inverse, counts = torch.unique_consecutive(
+            input=x, return_inverse=True, return_counts=True)
+        assert all(t.device == x.device for t in (out, inverse, counts))
+        assert inverse.tolist() == [0, 1, 1, 2, 2, 2, 3]
+        assert counts.tolist() == [1, 2, 3, 1]
+        assert torch.empty(1).device.type == "cpu"
