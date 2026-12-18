@@ -311,6 +311,7 @@ def scaled_dot_product_attention(
     enable_gqa=False,
     *,
     allow_reduced_precision=False,
+    _math_only=False,
 ):
     """Compute scaled dot-product attention with Torch-compatible masks.
 
@@ -327,7 +328,7 @@ def scaled_dot_product_attention(
     """
     if type(allow_reduced_precision) is not bool:
         raise TypeError("allow_reduced_precision must be bool")
-    if causal_mask_rewrite(query, key, attn_mask, is_causal):
+    if not _math_only and causal_mask_rewrite(query, key, attn_mask, is_causal):
         # The mask says exactly what `is_causal` says, and a fused kernel runs
         # the latter as one engine call where the former becomes a bias.
         attn_mask, is_causal = None, True
@@ -338,7 +339,7 @@ def scaled_dot_product_attention(
         and _jittor_dtype_name(query.dtype) == "bfloat16"
         else {}
     )
-    if not enable_gqa and len(query.shape) == 4:
+    if not _math_only and not enable_gqa and len(query.shape) == 4:
         repeated_key, repeated_value = _repeated_heads(key), _repeated_heads(value)
         if (
             repeated_key is not None
@@ -361,7 +362,7 @@ def scaled_dot_product_attention(
     if enable_gqa and (
         int(key.shape[-3]) != int(query.shape[-3]) or int(value.shape[-3]) != int(query.shape[-3])
     ):
-        fused = try_dispatch(
+        fused = None if _math_only else try_dispatch(
             "nn.fused_attention_gqa",
             query,
             key,
@@ -397,7 +398,7 @@ def scaled_dot_product_attention(
             and not (mask_dtype == "float32" and query_dtype in ("bfloat16", "float16", "float64"))
         ):
             raise RuntimeError("attention mask dtype must match query dtype or be float32")
-    fast = try_dispatch(
+    fast = None if _math_only else try_dispatch(
         "nn.scaled_dot_product_attention",
         query,
         key,
@@ -412,7 +413,7 @@ def scaled_dot_product_attention(
     # A fused kernel never writes the [..., Lq, Lk] scores to memory; see
     # backends/cuda/kernels/nn/cudnn_attention_cuda.py. It declines what it
     # cannot run, and everything below is the path for that.
-    fused_kernel = select_kernel(
+    fused_kernel = None if _math_only else select_kernel(
         "nn.fused_attention",
         query,
         key,

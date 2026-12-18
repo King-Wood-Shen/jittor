@@ -349,6 +349,13 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
                                  dropout_p=0.0, is_causal=False,
                                  scale=None, enable_gqa=False, **kw):
     del kw
+    from ..cuda.api import _SDP_BACKEND_FLAGS as flags
+    if flags["math"] and not (flags["flash"] or flags["mem_efficient"] or flags["cudnn"]):
+        # Check before the route cache so an earlier fused call cannot override the policy.
+        out = _native_scaled_dot_product_attention(
+            query, key, value, attn_mask=attn_mask, dropout_p=dropout_p,
+            is_causal=is_causal, scale=scale, enable_gqa=enable_gqa, _math_only=True)
+        return _compatibility_owner(jt).as_tensor(out)
     if causal_mask_rewrite(query, key, attn_mask, is_causal):
         # The mask states exactly what `is_causal` states, and every backend
         # runs the latter more cheaply: cuDNN one engine call instead of a
