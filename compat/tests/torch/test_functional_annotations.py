@@ -7,6 +7,10 @@ class TestFunctionalAnnotations(unittest.TestCase):
         namespace = {}
         exec("from torch.nn.functional import *", namespace)
         self.assertIs(namespace["DType"], int)
+        import math
+        self.assertIs(namespace["math"], math)
+        self.assertTrue(callable(namespace["softmax"]))
+        self.assertTrue(callable(namespace["linear"]))
 
     def test_optional_attention_mask_dtype(self):
         import torch

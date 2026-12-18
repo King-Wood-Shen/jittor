@@ -470,7 +470,9 @@ def _install_functional(ctx):
     from .dropout import dropout as _torch_dropout
     F.dropout = _torch_dropout
 
-    # Torch exposes this runtime annotation via functional star imports.
+    # Model implementations use these names via functional star imports.
+    import math as _math
+    F.math = _math
     F.DType = int
 
     def _none_or_dtype(input):
@@ -481,8 +483,10 @@ def _install_functional(ctx):
         raise RuntimeError("input to _none_or_dtype() must be None or torch.Tensor")
 
     F._none_or_dtype = _none_or_dtype
-    if "__all__" in vars(F) and "DType" not in F.__all__:
-        F.__all__ = (*F.__all__, "DType")
+    if "__all__" in vars(F):
+        for name in ("DType", "math"):
+            if name not in F.__all__:
+                F.__all__ = (*F.__all__, name)
     nn.functional = F
     g.nn.functional = nn.functional
     if not hasattr(nn.functional, "cosine_similarity") and hasattr(nn, "cosine_similarity"):
