@@ -75,6 +75,16 @@ def addcdiv(input, tensor1, tensor2, value=1):
 
 def broadcast_to(input, shape):
     """Expand ``input`` to ``shape`` without copying, as Torch does."""
-    from importlib import import_module as _import_module
-    _owner = _import_module(__package__)
-    return input.broadcast(shape)
+    import operator
+    from jittor_core import Var
+
+    # Native broadcast takes integer dimensions. Var.__index__ currently
+    # truncates floats, so validate the extracted scalar with operator.index.
+    dims = []
+    for size in shape:
+        if isinstance(size, Var):
+            if size.numel() != 1:
+                raise TypeError("broadcast_to expects one integer per dimension")
+            size = size.item()
+        dims.append(operator.index(size))
+    return input.broadcast(tuple(dims))
