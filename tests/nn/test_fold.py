@@ -26,6 +26,18 @@ def setUpModule():
 
 @unittest.skipIf(skip_this_test, "No Torch Found")
 class TestFoldOp(unittest.TestCase):
+    def test_unfold_unbatched(self):
+        values = np.arange(96, dtype=np.float32).reshape(2, 6, 8)
+        x = jt.array(values)
+        ref = torch.tensor(values, requires_grad=True)
+        kwargs = dict(kernel_size=(2, 3), dilation=2, padding=1, stride=(1, 2))
+        actual = jt.nn.unfold(x, **kwargs)
+        expected = F.unfold(ref, **kwargs)
+        self.assertEqual(tuple(actual.shape), (12, 18))
+        np.testing.assert_array_equal(actual.numpy(), expected.detach().numpy())
+        expected.sum().backward()
+        np.testing.assert_array_equal(jt.grad(actual.sum(), x).numpy(), ref.grad.numpy())
+
     def test_fold(self):
         # test unfold first and the test fold.
         for i in range(4,10):
