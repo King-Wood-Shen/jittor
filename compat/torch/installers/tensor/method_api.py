@@ -1779,7 +1779,7 @@ def _bfloat_python_float_mul(self, other):
     return _binary_native('__mul__', wide, other, native_api).cast("bfloat16")
 
 
-def _tensor_add(self, other):
+def _tensor_add_dispatch(self, other):
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 0)
@@ -1806,15 +1806,27 @@ def _tensor_sub_dispatch(self, other):
     return _promoting_binary(self, other, '__sub__', False)
 
 
+def _autocast_fp32_pair(left, right):
+    if not _amp_context.torch_autocast_active() or not isinstance(right, _NativeVar):
+        return False
+    native_api = get_install_context(_owner.jt).state["tensor_native_api"]
+    return (_own_dtype_name(left, native_api) == "float32"
+            and _own_dtype_name(right, native_api) == "float32")
+
+
+def _tensor_add(self, other):
+    # External consumers can read the result as float*, including when the
+    # second operand is a broadcast scalar tensor. Native AMP would narrow it.
+    if _autocast_fp32_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _tensor_add_dispatch(self, other)
+    return _tensor_add_dispatch(self, other)
+
+
 def _tensor_sub(self, other):
-    # Torch leaves subtraction of two float32 tensors in float32 under
-    # autocast. Jittor's global amp_reg otherwise lowers this fall-through op.
-    if _amp_context.torch_autocast_active() and isinstance(other, _NativeVar):
-        native_api = get_install_context(_owner.jt).state["tensor_native_api"]
-        if (_own_dtype_name(self, native_api) == "float32"
-                and _own_dtype_name(other, native_api) == "float32"):
-            with _owner.jt.flag_scope(amp_reg=0):
-                return _tensor_sub_dispatch(self, other)
+    if _autocast_fp32_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _tensor_sub_dispatch(self, other)
     return _tensor_sub_dispatch(self, other)
 
 
