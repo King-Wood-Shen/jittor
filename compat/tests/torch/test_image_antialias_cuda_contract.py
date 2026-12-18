@@ -31,3 +31,16 @@ def test_torchvision_functional_resize_uint8_antialias():
         image, (1, 2), interpolation=InterpolationMode.BILINEAR, antialias=True)
     np.testing.assert_array_equal(filtered.cpu().numpy(), [[[36, 219]]])
     assert filtered.device.type == "cuda" and filtered.dtype == torch.uint8
+
+
+def test_legacy_resize_uint8_rounds_after_both_axes():
+    from torchvision.transforms import functional as legacy
+
+    # A single unit over a 2x2 footprint averages to 0.25. Rounding each
+    # axis separately would produce 1 on the fixed-point CPU path.
+    for device in ("cpu", "cuda"):
+        image = torch.tensor([[[1, 0], [0, 0]]], dtype=torch.uint8, device=device)
+        for mode in (InterpolationMode.BILINEAR, InterpolationMode.BICUBIC):
+            result = legacy.resize(image, (1, 1), interpolation=mode, antialias=True)
+            np.testing.assert_array_equal(result.cpu().numpy(), [[[0]]])
+            assert result.device.type == device and result.dtype == torch.uint8

@@ -180,6 +180,9 @@ def _resize(img, size, interpolation="bilinear", antialias=True, **kwargs):
         return _resize_tensor(img, size, interpolation, antialias, **kwargs)
 
 
+_resize_v2 = functools.partial(_resize, _v2=True)
+
+
 def _resize_tensor(img, size, interpolation="bilinear", antialias=True, **kwargs):
     interp = getattr(interpolation, "value", interpolation)
     interp = str(interp).lower()
@@ -199,9 +202,9 @@ def _resize_tensor(img, size, interpolation="bilinear", antialias=True, **kwargs
     x = img.unsqueeze(0) if img.ndim == 3 else img.reshape((-1,) + original_shape[-3:])
     dtype = _jittor_dtype_name(x.dtype)
     use_aa = bool(antialias) and mode in ("bilinear", "bicubic")
-    # Native Torchvision keeps CPU uint8 in its separable fixed-point path.
-    # CUDA uint8 is filtered in float32, then rounded and saturated once.
-    integer_cpu = dtype == "uint8" and not x.is_cuda and use_aa
+    # Legacy transforms.functional promotes uint8 to float before filtering
+    # both axes. Only v2 may use the native CPU fixed-point path.
+    integer_cpu = kwargs.get("_v2", False) and dtype == "uint8" and not x.is_cuda and use_aa
     value = x if integer_cpu or dtype in ("float32", "float64") else x.float32()
     y = _nn.interpolate(value, size=(nh, nw), mode=mode,
                         align_corners=False, antialias=use_aa)
@@ -515,6 +518,8 @@ class _AnyModule(types.ModuleType):
     def __getattr__(self, name):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
+        if name == "resize" and self.__name__ == "torchvision.transforms.v2.functional":
+            return _resize_v2
         if name in _CONCRETE:
             return _CONCRETE[name]
         if name == "models":
