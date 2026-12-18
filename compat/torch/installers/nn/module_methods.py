@@ -849,7 +849,14 @@ def _module_replace_vars(self, convert, recurse=True):
                     continue
                 identity = id(value)
                 if identity not in converted:
-                    replacement = convert(value)
+                    # A buffer can be a view into storage outside this module.
+                    # Rebind it on device changes without writing through the
+                    # view. Parameters keep their identity for optimizers.
+                    if (role != "parameter" and isinstance(convert, _functools.partial)
+                            and convert.func is _module_to_conversion):
+                        replacement = convert(value, buffer=True)
+                    else:
+                        replacement = convert(value)
                     if role == "parameter":
                         if (replacement is not value
                                 and not getattr(replacement, "_jittor_torch_meta", False)
@@ -958,7 +965,7 @@ def _module_replace_vars(self, convert, recurse=True):
                     container[name] = new_value
     return self
 
-def _module_to_conversion(ds, dev, copy, v):
+def _module_to_conversion(ds, dev, copy, v, *, buffer=False):
     """Convert one Var for ``_module_to``: dtype cast, then residency.
 
     Split out of ``_module_to`` so this file holds no closures; ``_module_to``
@@ -1007,9 +1014,9 @@ def _module_to_conversion(ds, dev, copy, v):
         if is_float:
             out = _module_cast_var_if_needed(out, ds, copy=copy)
     if _device_is_cpu(dev):
-        out = _make_cpu_resident(out, inplace=(out is v))
+        out = _make_cpu_resident(out, inplace=(out is v and not buffer))
     elif _device_is_cuda(dev):
-        out = _make_cuda_resident(out, force=True, inplace=(out is v))
+        out = _make_cuda_resident(out, force=True, inplace=(out is v and not buffer))
         # A bare .to("cuda")/.cuda() is the *current* device, as in torch --
         # `model_on_cuda1.cuda()` with current_device()==0 lands on cuda:0.
         # This used to fall back to the parameter's own device, which kept the
@@ -1022,7 +1029,7 @@ def _module_to_conversion(ds, dev, copy, v):
             cur = getattr(out, "device_id", -1)
             if cur >= 0 and cur != int(idx):
                 moved = out.to_device(int(idx))
-                if out is v:
+                if out is v and not buffer:
                     # torch's Module.to is in place: the Parameter
                     # object keeps its identity -- an optimizer or a
                     # state_dict already holding it must keep working
