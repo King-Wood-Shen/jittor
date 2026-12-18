@@ -52,6 +52,11 @@ class Normal(Distribution):
         import jittor as jt
         return 0.5 * (1 + jt.erf((x - self.mu) / (self.sigma * np.sqrt(2.0))))
 
+    def icdf(self, value):
+        """Quantile function, using the differentiable inverse error function."""
+        import jittor as jt
+        return self.mu + self.sigma * jt.erfinv(2 * value - 1) * math.sqrt(2.0)
+
     def entropy(self):
         import jittor as jt
         return 0.5+0.5*np.log(2*np.pi)+jt.safe_log(self.sigma)

@@ -105,3 +105,17 @@ def test_adapter_state_is_per_frontend_and_native_classes_are_untouched():
     assert type(left.mean) is TensorA and type(right.mean) is TensorB
     assert isinstance(left, first.adapt(Base)) and not isinstance(left, second.adapt(Base))
     assert vars(Normal) == before
+
+
+def test_normal_icdf_cuda():
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    p = torch.tensor([.025, .5, .975], dtype=torch.float32, device="cuda", requires_grad=True)
+    x = torch.distributions.normal.Normal(0, 1).icdf(p)
+    assert x.is_cuda and x.dtype == p.dtype
+    np.testing.assert_allclose(x.detach().cpu().numpy(), [-1.959964, 0., 1.959964], atol=2e-6)
+    x.sum().backward()
+    np.testing.assert_allclose(p.grad.cpu().numpy(), [17.11008, 2.506628, 17.11008], rtol=1e-5)
+    y = torch.distributions.Normal(3., 2.).icdf(p.detach())
+    np.testing.assert_allclose(y.cpu().numpy(), [-.919928, 3., 6.919928], atol=5e-6)
