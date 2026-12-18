@@ -153,6 +153,17 @@ def _log_softmax(input, dim=None, _stacklevel=3, dtype=None):
     return _jt_log_softmax(input, dim=dim)
 
 
+def _interpolation_size(value):
+    if not isinstance(value, jt.Var):
+        return value
+    import operator
+
+    if value.numel() != 1:
+        raise TypeError("interpolate expects one integer per dimension")
+    # Var.__index__ can truncate floats. Validate the scalar before dispatch.
+    return operator.index(value.item())
+
+
 def _interpolate(input=None, size=None, scale_factor=None,
                  mode="nearest", align_corners=None,
                  recompute_scale_factor=None, antialias=False,
@@ -162,6 +173,10 @@ def _interpolate(input=None, size=None, scale_factor=None,
     if input is None:
         input = _kw.pop("X")
     ac = False if align_corners is None else align_corners
+    if isinstance(size, (list, tuple)):
+        size = tuple(_interpolation_size(d) for d in size)
+    else:
+        size = _interpolation_size(size)
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
                            align_corners=ac, antialias=antialias)
