@@ -306,3 +306,48 @@ def test_a_numpy_code_operator_on_explicit_cuda_inputs_gets_device_arrays():
     tail = finished.stdout[-3000:]
     assert finished.returncode == 0, tail
     assert {"REFUSED", "RAN"} & set(finished.stdout.splitlines()), tail
+
+
+def test_unique_consecutive_cuda_window_boundaries():
+    import pytest
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    x = torch.tensor([0, 4, 4, 8, 8, 8, 12], device="cuda", dtype=torch.int32)
+    with torch.device("cpu"):
+        assert torch.unique_consecutive(x).tolist() == [0, 4, 8, 12]
+        out, inverse, counts = torch.unique_consecutive(
+            input=x, return_inverse=True, return_counts=True)
+        assert all(t.device == x.device for t in (out, inverse, counts))
+        assert inverse.tolist() == [0, 1, 1, 2, 2, 2, 3]
+        assert counts.tolist() == [1, 2, 3, 1]
+        assert torch.empty(1).device.type == "cpu"
+
+
+def test_stack_positional_indices_with_cuda_ambient():
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    t = torch.arange(2, dtype=torch.int64, device="cpu").view(-1, 1).expand(-1, 3).flatten()
+    w = torch.arange(3, dtype=torch.int64, device="cpu").repeat(2)
+    with torch.device("cuda"):
+        pos = torch.stack([t, w])
+        assert pos.device.type == "cpu"
+        assert pos.tolist() == [[0, 0, 0, 1, 1, 1], [0, 1, 2, 0, 1, 2]]
+        assert torch.cat([t, w]).device.type == "cpu"
+        assert torch.empty(1).is_cuda
+
+
+def test_cat_position_segments_across_device_scopes():
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    for source, ambient in (("cpu", "cuda"), ("cuda", "cpu")):
+        segments = [torch.arange(n, dtype=torch.int64, device=source).reshape(1, n).repeat(3, 1)
+                    for n in (15, 720, 12)]
+        with torch.device(ambient):
+            result = torch.cat(segments, dim=1)
+            assert result.device == segments[0].device
+            assert result.tolist() == [list(range(15)) + list(range(720)) + list(range(12))] * 3
+            assert torch.empty(1).device.type == ambient
