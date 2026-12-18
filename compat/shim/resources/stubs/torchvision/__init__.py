@@ -254,6 +254,14 @@ def _pad(img, padding, fill=0, padding_mode="constant", **k):
         l, t, r, b = padding
     else:
         return _nn.pad(img, list(padding), mode="constant", value=fill)
+    if padding_mode == "constant":
+        from PIL import Image, ImageOps
+        if isinstance(img, Image.Image):
+            if isinstance(fill, list):
+                fill = tuple(fill)
+            if isinstance(fill, (int, float)) and len(img.getbands()) > 1:
+                fill = (int(fill),) * len(img.getbands())
+            return ImageOps.expand(img, border=(l, t, r, b), fill=fill)
     return _nn.pad(img, [l, r, t, b], mode="constant", value=fill)
 
 def _crop(img, top, left, height, width, **k):
