@@ -248,3 +248,20 @@ def test_kaiming_uniform_accepts_an_explicit_generator(rng_device):
     # fan_in = 4, gain = sqrt(2 / (1 + a^2)), bound = sqrt(3) * gain / sqrt(4)
     assert np.all(np.abs(first) <= 0.5 + 1e-6)
     assert np.any(first != 0)
+
+
+@pytest.mark.parametrize("name", ["normal_", "uniform_"])
+def test_inplace_meta_initialization_on_data_alias(name, rng_device):
+    x = torch.empty((2, 3), device="meta", dtype=torch.bfloat16, requires_grad=True)
+    gen = torch.Generator(device=rng_device).manual_seed(77)
+    before = _array(gen.get_state()).copy()
+    with pytest.raises(RuntimeError, match="leaf"):
+        getattr(x, name)()
+    with torch.no_grad():
+        data = x.data
+        assert getattr(data, name)(0., 0.02, generator=gen) is data
+        assert data.is_meta and x.is_meta and tuple(data.shape) == (2, 3)
+        with pytest.raises(RuntimeError):
+            getattr(data, name)(1., -1.)
+    assert x.requires_grad
+    np.testing.assert_array_equal(_array(gen.get_state()), before)
