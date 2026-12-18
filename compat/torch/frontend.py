@@ -361,6 +361,9 @@ def clone(input, *, memory_format=None):
         raise TypeError("clone expects a tensor")
     if memory_format not in (None, "preserve_format", "contiguous_format"):
         raise NotImplementedError("clone supports preserve_format and contiguous_format")
+    if getattr(input, "_is_meta_storage", False) and not input.requires_grad:
+        # Detached metadata has no backing allocation for the native copy op.
+        return input.to(device="meta", copy=True)
     target = compatibility_owner(backend)
     with tensor_frontend(target.Var, like=input):
         if input.placement_backend < 0 and backend.flags.use_cuda and _var_is_cpu_resident(input):
