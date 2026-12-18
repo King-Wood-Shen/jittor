@@ -91,24 +91,21 @@ def _avg_pool1d_parameters(kernel_size, stride=None, padding=0, ceil_mode=False,
 
 
 def _avg_pool1d(x, *, ceil_mode, count_include_pad, kernel_size, padding, stride):
-    return _with_batch_dim(
-        x, lambda batched: _avg_pool1d_batched(
-            batched, ceil_mode=ceil_mode,
-            count_include_pad=count_include_pad, kernel_size=kernel_size,
-            padding=padding, stride=stride))
-
-
-def _avg_pool1d_batched(x, *, ceil_mode, count_include_pad, kernel_size, padding, stride):
-    N, C, L = x.shape
+    if x.ndim not in (2, 3):
+        raise ValueError(f"pool1d expected a 2-D or 3-D input, got {x.ndim}-D input")
+    # Reduce at the original rank. Squeezing an artificial batch returns a
+    # write-through view whose base layout can undo a later transpose_.
+    L = x.shape[-1]
     k, s, p = kernel_size, stride, padding
     if ceil_mode:
         lo = (L + 2 * p - k + s - 1) // s + 1
     else:
         lo = (L + 2 * p - k) // s + 1
-    idx = ["i0", "i1", f"i2*{s}+i3-{p}"]
-    summed = x.reindex([N, C, lo, k], idx, overflow_value=0.0).reduce("add", [3])
+    axis = x.ndim - 1
+    idx = [f"i{i}" for i in range(axis)] + [f"i{axis}*{s}+i{axis+1}-{p}"]
+    windows = list(x.shape)[:-1] + [lo, k]
+    summed = x.reindex(windows, idx, overflow_value=0.0).reduce("add", [x.ndim])
     if count_include_pad:
         return summed / k
-    # denominator = count of real (non-pad) elements per window
-    ones = jt.ones([N, C, L]).reindex([N, C, lo, k], idx, overflow_value=0.0)
-    return summed / ones.reduce("add", [3]).maximum(1.0)
+    ones = jt.ones(x.shape).reindex(windows, idx, overflow_value=0.0)
+    return summed / ones.reduce("add", [x.ndim]).maximum(1.0)
