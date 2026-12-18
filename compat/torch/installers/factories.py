@@ -88,15 +88,8 @@ def _invoke_factory(name, args, kwargs):
     constructor = name in {"empty", "ones", "zeros", "full", "arange", "linspace",
                            "rand", "randn", "randint", "randperm"}
     requested = _factory_device(requested, like=like, constructor=constructor)
-    # ``torch.arange(tensor_bound)`` inherits the bound tensor's device when no
-    # explicit device is supplied. This matters for CUDA scalar bounds used by
-    # multimodal position-grid construction. Keep the general factory default
-    # for ordinary Python bounds and never let a tensor step decide placement.
-    if requested is None and name == "arange":
-        for value in args[:2]:
-            if isinstance(value, jt.Var):
-                requested = "cuda" if value.is_cuda else "cpu"
-                break
+    # arange converts scalar bounds to numbers. Like a Python bound, a
+    # tensor bound must leave placement to device= or the constructor default.
     meta = _is_meta_device_request(requested)
     # torch's meta tensors carry shape/dtype only; Jittor has no meta backend,
     # so the same contract `with torch.device("meta")` uses applies here: the

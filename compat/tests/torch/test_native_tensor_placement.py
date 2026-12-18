@@ -351,3 +351,17 @@ def test_cat_position_segments_across_device_scopes():
             assert result.device == segments[0].device
             assert result.tolist() == [list(range(15)) + list(range(720)) + list(range(12))] * 3
             assert torch.empty(1).device.type == ambient
+
+
+def test_arange_accelerator_bound_uses_factory_device():
+    import torch
+    with _cuda_runtime():
+        bound = torch.tensor([4], device="cuda", dtype=torch.long)[0]
+        grid = torch.arange(bound).view(1, -1).expand(3, -1)
+        assert grid.device == torch.arange(4).device
+        end = torch.arange(1).view(1, -1).expand(3, -1) + (grid[:, :3].max() + 1)
+        assert end.cpu().tolist() == [[3], [3], [3]]
+        with torch.device("cuda"):
+            assert torch.arange(bound).is_cuda
+            assert torch.arange(bound, device="cpu").device.type == "cpu"
+        assert bound.is_cuda
