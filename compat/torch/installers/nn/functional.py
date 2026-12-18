@@ -472,6 +472,15 @@ def _install_functional(ctx):
 
     # Torch exposes this runtime annotation via functional star imports.
     F.DType = int
+
+    def _none_or_dtype(input):
+        if input is None:
+            return None
+        if isinstance(input, jt.Var):
+            return input.dtype
+        raise RuntimeError("input to _none_or_dtype() must be None or torch.Tensor")
+
+    F._none_or_dtype = _none_or_dtype
     if "__all__" in vars(F) and "DType" not in F.__all__:
         F.__all__ = (*F.__all__, "DType")
     nn.functional = F
