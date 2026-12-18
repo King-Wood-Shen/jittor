@@ -164,3 +164,14 @@ def test_native_var_input_does_not_require_facade_meta_attributes(name):
     assert explicit.tolist() == [2., 3.]
     assert not hasattr(source, "is_meta")
     assert source.numpy().tolist() == [2., 3.]
+
+
+def test_parameter_rebuild_from_meta_holder_dict():
+    source = torch.nn.Parameter(torch.empty((3, 2), device="meta"), requires_grad=False)
+    metadata = dict(source.__dict__, requires_grad=source.requires_grad)
+    rebuilt = type(source)(source.to("meta"), **metadata)
+    assert rebuilt.is_meta and rebuilt.device.type == "meta"
+    assert tuple(rebuilt.shape) == (3, 2)
+    assert not rebuilt.requires_grad
+    with pytest.raises(TypeError):
+        type(source)(source, unknown_argument=True)

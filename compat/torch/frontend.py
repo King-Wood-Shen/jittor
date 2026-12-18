@@ -291,6 +291,9 @@ class _TensorMeta(type):
             if isinstance(kwargs.get("_torch_object_state"), TensorObjectState):
                 kwargs = dict(kwargs)
                 kwargs.pop("_torch_object_state")
+            if kwargs.get("_jittor_torch_meta") is True and hasattr(cls, "_parameter_backend"):
+                # parameter_new derives meta residency from the incoming holder.
+                kwargs.pop("_jittor_torch_meta")
             return super().__call__(*args, **kwargs)
         # torch's Tensor constructor spells dtype/device/requires_grad/pin_memory
         # as keywords, and downstream code builds tensors that way -- `accelerate`
