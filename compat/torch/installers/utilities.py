@@ -510,8 +510,14 @@ class RemovableHandle:
         return False
 
 
-def _dlpack_not_implemented(*args, **kwargs):
-    raise NotImplementedError("torch.utils.dlpack is not implemented by jittor torch_compat")
+def _from_dlpack(ext_tensor):
+    """Import foreign storage as a detached tensor using the native capsule owner."""
+    from ..frontend import tensor_frontend
+
+    # Host imports need a CPU default even under CUDA. The native importer
+    # sets explicit device placement for CUDA storage.
+    with tensor_frontend(_utilities_context().target_namespace.Var, device="cpu"):
+        return jt.from_dlpack(ext_tensor).stop_grad()
 
 
 class FlopCounterMode:
@@ -670,7 +676,7 @@ _UTILITY_PLACEHOLDERS = frozenset((
     FlopCounterMode,
     _api_fake_tensor_unset_fake_temporarily, _api_python_dispatch__get_current_dispatch_mode,
     _api_g_set_num_threads, _api_g_set_num_interop_threads,
-    _dlpack_not_implemented, load_url,
+    load_url,
 ))
 
 
@@ -900,8 +906,8 @@ def install(ctx):
     g.utils.hooks = _modules["torch.utils.hooks"]
     if "torch.utils.dlpack" not in _modules:
         _dlpack = _types2.ModuleType("torch.utils.dlpack")
-        _dlpack.from_dlpack = _dlpack_not_implemented
-        _dlpack.to_dlpack = _dlpack_not_implemented
+        _dlpack.from_dlpack = _from_dlpack
+        _dlpack.to_dlpack = jt.to_dlpack
         _modules["torch.utils.dlpack"] = _dlpack
     g.utils.dlpack = _modules["torch.utils.dlpack"]
     if "torch._subclasses.fake_tensor" not in _modules:
