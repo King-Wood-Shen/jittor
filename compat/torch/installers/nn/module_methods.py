@@ -967,8 +967,14 @@ def _module_to_conversion(ds, dev, copy, v):
     frontend_base = next(
         (base for base in reversed(type(v).__mro__)
          if "_frontend_backend" in vars(base)), jt.Var)
-    if str(dev) == "meta":
-        target_dtype = ds or _jittor_dtype_name(v.dtype)
+    is_meta = getattr(v, "_jittor_torch_meta", False)
+    if str(dev) == "meta" or (dev is None and is_meta):
+        # A dtype-only cast keeps metadata-only parameters on their device.
+        # Module.float() must also leave integer buffers unchanged.
+        current = _jittor_dtype_name(v.dtype)
+        target_dtype = ds if ds in _MODULE_FLOAT_DTYPES and current in _MODULE_FLOAT_DTYPES else current
+        if is_meta and not copy and target_dtype == current:
+            return v
         token = jt.core._set_tensor_frontend_type(type(v))
         try:
             out = jt.core.meta_empty(v.shape, target_dtype)

@@ -164,3 +164,18 @@ def test_native_var_input_does_not_require_facade_meta_attributes(name):
     assert explicit.tolist() == [2., 3.]
     assert not hasattr(source, "is_meta")
     assert source.numpy().tolist() == [2., 3.]
+
+
+def test_meta_module_float_preserves_device_and_integer_buffers():
+    m = torch.nn.Module()
+    m.weight = torch.nn.Parameter(torch.empty((2, 3), device="meta", dtype=torch.bfloat16))
+    m.tied = m.weight
+    m.register_buffer("ids", torch.empty((2,), device="meta", dtype=torch.int64))
+    assert m.float() is m
+    assert m.weight is m.tied and m.weight.requires_grad
+    assert m.weight.is_meta and m.weight.dtype == torch.float32
+    assert tuple(m.weight.shape) == (2, 3)
+    assert m.ids.is_meta and m.ids.dtype == torch.int64
+    assert m.to(dtype=torch.bfloat16).weight.dtype == torch.bfloat16
+    with pytest.raises(NotImplementedError):
+        m.to("cuda")
