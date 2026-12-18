@@ -617,6 +617,17 @@ def as_tensor(data, dtype=None, device=None):
         return tensor(data, dtype=dtype, device=device)
 
 
+def from_dlpack(ext_tensor):
+    """Consume a DLPack producer or capsule through the native storage owner."""
+    tensor_type = compatibility_owner(jt).Var
+    with tensor_frontend(tensor_type):
+        value = jt.from_dlpack(ext_tensor)
+        if not isinstance(value, tensor_type):
+            value = tensor_type(value)
+        value.requires_grad_(False)
+        return value
+
+
 def from_numpy(arr, *, device=None):
     g = compatibility_owner(jt)
     Var = g.Var
@@ -989,6 +1000,7 @@ def install(ctx):
 
     g.as_tensor = as_tensor
 
+    g.from_dlpack = from_dlpack
     g.from_numpy = from_numpy
 
     g.frombuffer = frombuffer
@@ -1068,7 +1080,7 @@ def install(ctx):
     _install_reductions(g)
 
     register_api_bindings(g, 'torch',
-        ('Generator', 'Size', 'Tensor', 'as_tensor', 'broadcast_shapes', 'cat', 'channels_last', 'concat', 'concatenate', 'contiguous_format', 'corrcoef', 'e', 'enable_grad', 'from_numpy', 'frombuffer', 'grad', 'index_select', 'inf', 'inference_mode', 'jagged', 'layout', 'memory_format', 'nan', 'nested', 'no_grad', 'pi', 'preserve_format', 'stack', 'strided', 'tensor') + tuple(_TYPED_TENSOR_CLASSES.keys()),
+        ('Generator', 'Size', 'Tensor', 'as_tensor', 'broadcast_shapes', 'cat', 'channels_last', 'concat', 'concatenate', 'contiguous_format', 'corrcoef', 'e', 'enable_grad', 'from_dlpack', 'from_numpy', 'frombuffer', 'grad', 'index_select', 'inf', 'inference_mode', 'jagged', 'layout', 'memory_format', 'nan', 'nested', 'no_grad', 'pi', 'preserve_format', 'stack', 'strided', 'tensor') + tuple(_TYPED_TENSOR_CLASSES.keys()),
         Fidelity.APPROXIMATE, 'Native tensor allocation and conversion with Torch dtype, device, and frontend policies; supported argument and backend subsets apply')
 
 from .shape_api import (
