@@ -195,6 +195,13 @@ def _apply_map_location(obj, map_location, _depth=0, source_devices=None):
         target = target.get(source, source)
     name = getattr(target, "type", None) or str(target)
     name = str(name).split(":")[0]
+    if name == "meta":
+        # Keep parameter identity semantics without assigning nonexistent storage.
+        moved = g.empty(tuple(obj.shape), dtype=obj.dtype, device="meta",
+                        requires_grad=bool(obj.requires_grad))
+        if isinstance(obj, g.nn.Parameter):
+            return g.nn.Parameter(moved, requires_grad=bool(obj.requires_grad))
+        return moved
     if name == "cpu":
         from ..frontend import tensor_frontend
         with tensor_frontend(g.Var):
@@ -241,7 +248,7 @@ def _apply_map_location(obj, map_location, _depth=0, source_devices=None):
         "torch.load(map_location=%r)" % (name,),
         "leave the tensors on whichever device happens to be current "
         "instead of the requested one",
-        "Only 'cpu' and 'cuda' map_location targets are supported.",
+        "Use a supported map_location target such as 'cpu', 'cuda', or 'meta'.",
         stub_result=obj)
 
 
