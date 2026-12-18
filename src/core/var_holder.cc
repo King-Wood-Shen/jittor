@@ -885,7 +885,9 @@ void VarHolder::attach_view(VarHolder* base, VarViewStep final_step) {
         state->own_requires_grad = !state->inherit_requires_grad && get_requires_grad();
         var->autograd_alias = move(state);
         if (var->autograd_alias->inherit_requires_grad) {
-            if (var->is_stop_grad()
+            // start_grad builds a differentiable operation. A metadata-only
+            // view shares the alias state but has no storage for that op.
+            if (!var->flag(VarFlags::_meta_storage) && var->is_stop_grad()
                     && (var->dtype().is_float() || var->dtype().is_complex())) {
                 auto state = var->autograd_alias;
                 bool own_requires_grad = state->own_requires_grad;
