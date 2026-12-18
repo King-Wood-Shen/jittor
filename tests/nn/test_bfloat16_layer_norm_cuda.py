@@ -149,3 +149,34 @@ def test_cuda_bfloat16_layer_norm_linear_loss_mixed_hvp():
             first = actual.copy()
         assert np.any(first != 0)
     assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize("fp32_affine", [True, False])
+def test_cuda_bfloat16_layer_norm_affine_inference(fp32_affine):
+    import jittor as jt
+    _cuda(jt)
+    rng = np.random.RandomState(1152)
+    values = _bf16(rng.normal(size=(1, 97, 1152)))
+    scale = np.linspace(0.55, 1.15, 1152, dtype=np.float32)
+    offset = np.linspace(-0.07, 0.11, 1152, dtype=np.float32)
+    if not fp32_affine:
+        scale, offset = _bf16(scale), _bf16(offset)
+    _, _, expected = _reference(values, scale, offset, 1e-6)
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        first = None
+        for _ in range(4):
+            x = _tensor(jt, values, False)
+            w, b = (jt.array(a).stop_grad() for a in (scale, offset))
+            if not fp32_affine:
+                w, b = w.bfloat16(), b.bfloat16()
+            y = jt.nn.layer_norm(x, (1152,), w, b, 1e-6)
+            y.sync()
+            assert y.location() == 'device' and y.device_id == x.device_id
+            assert str(y.dtype).replace('torch.', '') == 'bfloat16'
+            actual = y.float32().numpy()
+            np.testing.assert_allclose(actual, expected, rtol=1.6e-2, atol=1e-5)
+            if first is not None:
+                np.testing.assert_array_equal(actual, first)
+            first = actual.copy()
+    assert jt.core.backend_fallback_count() == initial
