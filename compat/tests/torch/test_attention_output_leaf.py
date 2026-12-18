@@ -16,6 +16,7 @@ class TestAttentionOutputLeaf(unittest.TestCase):
                 params = list(projection.parameters())
                 self.assertEqual(len(params), 1 + int(bias))
                 for p in params:
+                    self.assertIsInstance(p, torch.nn.Parameter)
                     self.assertTrue(p.is_cuda)
                     self.assertTrue(p.is_leaf)
                     self.assertFalse(p.requires_grad)

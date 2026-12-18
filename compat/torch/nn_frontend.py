@@ -174,6 +174,14 @@ class LayerInitializer:
                     # torch layers expose what they were built with.
                     object.__setattr__(module, "padding_mode", padding_mode)
                 adopt_owned_children(owner, module, external, frozen)
+                if self.native is getattr(owner.backend.nn, "MultiheadAttention", None):
+                    # The projection is constructed privately by the native
+                    # layer. Child adoption preserves its tensors, including
+                    # arithmetic edges left by initialization or dtype casts.
+                    projection = module.out_proj
+                    projection.weight = owner.Parameter(projection.weight)
+                    if projection.bias is not None:
+                        projection.bias = owner.Parameter(projection.bias)
                 if issubclass(self.native, getattr(owner.backend.nn, "BatchNorm", ())):
                     # Native Jittor keeps a non-persistent int32 vector for its
                     # checkpoint format. Torch owns a persistent scalar int64
