@@ -765,7 +765,12 @@ def _data_get(self):
         and not torch_mode
     ):
         return _native_data_descriptor.__get__(self, Var)
-    view = self._storage_data_alias()
+    if getattr(self, "_is_meta_storage", False):
+        # Metadata has no bytes to alias. Keep .data detached and independent.
+        view = self.to(device="meta", copy=True)
+        view.requires_grad = False
+    else:
+        view = self._storage_data_alias()
     if getattr(self, "_torch_0d", False):
         view._torch_0d = True
     view._torch_data_owner = self
@@ -785,7 +790,14 @@ def _data_set(self, value):
     # "reshape shape is invalid for input of size [x_items(0) == y_items(1152)]".
     # Native storage replacement preserves the Var, producer and gradient
     # policy; .data neither activates an accumulator nor writes old views.
-    self._update(src, logical_write=False)
+    if (getattr(self, "_is_meta_storage", False)
+            and getattr(src, "_is_meta_storage", False) and self.is_leaf):
+        # Rebind a fresh descriptor so the source keeps its own grad policy.
+        replacement = src.to(device="meta", copy=True)
+        replacement.requires_grad = self.requires_grad
+        self.assign(replacement)
+    else:
+        self._update(src, logical_write=False)
     self._torch_0d = getattr(src, "_torch_0d", False)
 
 
