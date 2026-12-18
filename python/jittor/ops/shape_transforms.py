@@ -1,8 +1,10 @@
 """Tensor repetition, chunking, and broadcast shape transforms."""
 
+import operator
 from collections.abc import Sequence
 
 import numpy as np
+from jittor_core import Var
 
 
 
@@ -31,6 +33,16 @@ def repeat(x, *shape):
     '''
     if len(shape) == 1 and isinstance(shape[0], Sequence):
         shape = shape[0]
+    # Normalize tensor counts before building the native broadcast shape.
+    # Use the scalar index protocol so floating values cannot be truncated.
+    counts = []
+    for count in shape:
+        if isinstance(count, Var):
+            if count.numel() != 1:
+                raise TypeError("repeat expects one integer per dimension")
+            count = count.item()
+        counts.append(operator.index(count))
+    shape = counts
     len_x_shape = len(x.shape)
     len_shape = len(shape)
     x_shape = x.shape
