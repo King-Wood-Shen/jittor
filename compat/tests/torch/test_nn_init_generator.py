@@ -265,3 +265,19 @@ def test_inplace_meta_initialization_on_data_alias(name, rng_device):
             getattr(data, name)(1., -1.)
     assert x.requires_grad
     np.testing.assert_array_equal(_array(gen.get_state()), before)
+
+
+def test_meta_embedding_padding_row():
+    x = torch.empty((2, 3), device="meta", dtype=torch.bfloat16, requires_grad=True)
+    with pytest.raises(RuntimeError, match="leaf"):
+        x[0].zero_()
+    with torch.no_grad():
+        for index in (0, -1):
+            row = x.data[index]
+            assert row.is_meta and tuple(row.shape) == (3,)
+            assert row.dtype == x.dtype and row._is_view()
+            assert row.zero_() is row and row.is_meta
+        for invalid in (-3, 2):
+            with pytest.raises(IndexError):
+                x.data[invalid]
+    assert x.is_meta and x.requires_grad
