@@ -226,6 +226,11 @@ def _torch_setitem(self, slices, value):
                 "torch/installers/tensor.py _torch_setitem: differentiable masked assignment",
                 exc,
             )
+    # Integer indexing consumes one dimension. Torch accepts extra leading
+    # singleton axes on the RHS, but the native assignment checks rank first.
+    if type(slices) is int and isinstance(value, _NativeVar) and len(self.shape) > 1:
+        while len(value.shape) >= len(self.shape) and value.shape[0] == 1:
+            value = value.squeeze(0)
     if _set_data_owner(self, slices, value):
         return self
     if isinstance(value, _NativeVar):
