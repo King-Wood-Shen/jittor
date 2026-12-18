@@ -800,6 +800,9 @@ def install(ctx):
     _fx.Proxy = Proxy
     _fx.Node = Node
     _fx.wrap = _api_fx_wrap
+    from .fx_pytree import make_fx_pytree
+    _fx._pytree = make_fx_pytree()
+    _modules["torch.fx._pytree"] = _fx._pytree
     _modules["torch.fx"] = _fx
     g.fx = _fx
     # torch._dynamo: minimal importable stubs for libraries that probe or
