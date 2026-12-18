@@ -31,3 +31,19 @@ def test_torchvision_functional_resize_uint8_antialias():
         image, (1, 2), interpolation=InterpolationMode.BILINEAR, antialias=True)
     np.testing.assert_array_equal(filtered.cpu().numpy(), [[[36, 219]]])
     assert filtered.device.type == "cuda" and filtered.dtype == torch.uint8
+
+
+def test_functional_resize_pil_bicubic_then_cuda():
+    from PIL import Image
+    from torchvision.transforms import functional as F
+
+    pixels = np.arange(360 * 640 * 3, dtype=np.uint8).reshape(360, 640, 3)
+    image = Image.fromarray(pixels)
+    for h, w in ((384, 384), (48, 64)):
+        actual = F.resize(image, (h, w), InterpolationMode.BICUBIC, max_size=None, antialias=None)
+        expected = image.resize((w, h), Image.Resampling.BICUBIC)
+        assert isinstance(actual, Image.Image) and actual.size == (w, h)
+        assert actual.tobytes() == expected.tobytes()
+        data = torch.tensor(np.array(actual), device="cuda")
+        assert data.is_cuda
+        np.testing.assert_array_equal(data.cpu().numpy(), np.asarray(expected))

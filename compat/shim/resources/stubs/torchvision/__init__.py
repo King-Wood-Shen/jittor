@@ -174,6 +174,11 @@ def _to_tensor(pic):
     return _jt.array(arr.copy())
 
 def _resize(img, size, interpolation="bilinear", antialias=True, **kwargs):
+    from PIL import Image as _Im
+    if isinstance(img, _Im.Image):
+        if isinstance(size, (tuple, list)) and len(size) == 1:
+            size = size[0]
+        return Resize(size, interpolation=interpolation, antialias=antialias, **kwargs)(img)
     from jittor.compat.torch.frontend import tensor_frontend
     from jittor.compat.torch.tensor_state import compatibility_owner
     with tensor_frontend(compatibility_owner(_jt).Var, like=img, default_placement=False):
