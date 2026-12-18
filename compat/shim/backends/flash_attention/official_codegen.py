@@ -273,11 +273,13 @@ jt_fwd(py::handle q_obj,
                    q.stride(2), k.stride(2), v.stride(2),
                    out, ptrs[3], nullptr, nullptr, softmax_lse, ptrs[4], softmax_scale,
                    is_causal, window_size_left, window_size_right, false);
-    // Dense full-context decoding must retain the official split-KV
-    // allocator, heuristic and combine kernel. Keep the accumulators alive
-    // through the launch; no GQA head reshaping or attention math is added.
+    // Causal prefill can also use split-KV. Let the official occupancy
+    // heuristic choose the split count, since it affects BF16 rounding.
+    // Keep both accumulators alive through the launch.
     at::Tensor lse_accum, out_accum;
-    if (seqlen_q == 1 && !is_causal && window_size_left < 0 && window_size_right < 0) {
+    const bool full_decode = seqlen_q == 1 && !is_causal && window_size_left < 0 && window_size_right < 0;
+    const bool causal_prefill = params.is_causal && seqlen_q > 1 && seqlen_q == seqlen_k;
+    if (full_decode || causal_prefill) {
         std::tie(lse_accum, out_accum) = set_params_splitkv(
             params, batch_size, num_heads, head_size, seqlen_k, seqlen_q,
             params.d_rounded, 0.f, 0, get_num_sm(q.get_device()), opts);
