@@ -1,6 +1,7 @@
 """Stable compiler/transform facades and explicit installation bindings."""
 
 import sys as _sys
+from types import SimpleNamespace as _SimpleNamespace
 
 import jittor as jt
 
@@ -485,6 +486,18 @@ def _api_fx_wrap(f=None, *a, **k):
     return f if f is not None and callable(f) else _identity
 
 
+class _DynamoConfig(_SimpleNamespace):
+    """Retain caller configuration. Jittor does not run Dynamo or its cache."""
+
+    @property
+    def cache_size_limit(self):
+        return self.recompile_limit
+
+    @cache_size_limit.setter
+    def cache_size_limit(self, value):
+        self.recompile_limit = value
+
+
 def _api_dynamo_disable(f=None, **k):
     return f if f is not None else _identity
 
@@ -814,7 +827,7 @@ def install(ctx):
     _dynamo.assume_constant_result = _api_dynamo_assume_constant_result
     _dynamo.is_compiling = _api_dynamo_is_compiling
     _dynamo.is_dynamo_compiling = _api_dynamo_is_dynamo_compiling
-    _dynamo.config = _types2.SimpleNamespace()
+    _dynamo.config = _DynamoConfig(recompile_limit=8)
     _dynamo.mark_static_address = _api_dynamo_mark_static_address
     _dynamo.mark_dynamic = _api_dynamo_mark_dynamic
     _dynamo.graph_break = _api_dynamo_graph_break

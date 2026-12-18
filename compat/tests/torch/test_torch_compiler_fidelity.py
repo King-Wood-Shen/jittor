@@ -10,6 +10,18 @@ API_NAMES = ("torch.compile", "torch.jit.script", "torch.jit.trace")
 
 class TestTorchCompilerFidelity(unittest.TestCase):
 
+    def test_dynamo_cache_limit_alias(self):
+        config = torch._dynamo.config
+        previous = config.recompile_limit
+        self.addCleanup(setattr, config, "recompile_limit", previous)
+        config.recompile_limit = 8
+        self.assertEqual(config.cache_size_limit, 8)
+        if config.cache_size_limit < 128:
+            config.cache_size_limit = 128
+        self.assertEqual(config.recompile_limit, 128)
+        torch._dynamo.reset()
+        self.assertEqual(config.cache_size_limit, 128)
+
     def test_compiler_callables_are_independently_importable(self):
         compiler = importlib.import_module(
             "jittor.compat.torch.installers.compiler")
