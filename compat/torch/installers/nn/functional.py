@@ -342,14 +342,16 @@ def _install_functional(ctx):
                 setattr(F, fname, fobj)
     else:
         F = nn.functional
-    # PyTorch exposes both names to wildcard imports. Its runtime annotation
+    # PyTorch 2.6 exposes these names to wildcard imports. Its runtime annotation
     # alias is int, even though type checkers see torch.types._dtype.
     import math
+    from typing import List
+    F.List = List
     F.DType = int
     F.math = math
     if hasattr(F, "__all__"):
         # The frontend copies the native export list. Keep native exports intact.
-        F.__all__ = [*F.__all__, *(name for name in ("DType", "math") if name not in F.__all__)]
+        F.__all__ = [*F.__all__, *(name for name in ("DType", "math", "List") if name not in F.__all__)]
     if hasattr(nn, "relu"): F.relu = nn.relu
     _jt_conv1d = nn.conv1d
     _jt_conv2d = nn.conv2d
