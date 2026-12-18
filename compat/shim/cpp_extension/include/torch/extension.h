@@ -251,7 +251,7 @@ public:
     // Var's actual allocator residency (0=CPU) without force-migrating.
     bool is_cpu() const { return detail::vh_device_type(vh_.get()) == 0; }
     bool is_contiguous() const { return detail::vh_is_contiguous(vh_.get()); }
-    Tensor contiguous() const { return *this; }
+    Tensor contiguous() const;
     Tensor detach() const { return *this; }   // no autograd graph in this shim
     TensorOptions options() const {
         return TensorOptions(scalar_type()).device(is_cuda() ? DeviceType::CUDA : DeviceType::CPU);
@@ -272,10 +272,8 @@ public:
 
     Tensor view(IntArrayRef shape) const;
     Tensor view(ScalarType st) const;          // bit-reinterpret to same-width dtype
-    Tensor reshape(IntArrayRef shape) const { return view(shape); }
-    Tensor transpose(int64_t, int64_t) const {
-        throw std::runtime_error("Tensor::transpose is not implemented in the Jittor torch shim");
-    }
+    Tensor reshape(IntArrayRef shape) const;
+    Tensor transpose(int64_t dim0, int64_t dim1) const;
     Tensor clone() const;
     // in-place reallocation (diff-gaussian-rasterization's resizeFunctional grows
     // empty byte buffers to the size the rasterizer computes): swaps the underlying
