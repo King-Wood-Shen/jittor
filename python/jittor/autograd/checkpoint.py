@@ -88,7 +88,7 @@ class _Rematerialize(Function):
         try:
             if self.preserve_rng_state:
                 _rng_restore(self.rng_before)
-            with jt.enable_grad(), jt.flag_scope(auto_graph_replay=0, **self.amp_flags), self.context_fn(), self.capture.replay(leaves) as fn:
+            with jt.enable_grad(), jt.flag_scope(auto_graph_replay=0, **self.amp_flags), self.context_fn(), self.replay(self.capture, leaves) as fn:
                 args, kwargs = unflatten(self.capture.spec, leaves)
                 outputs = fn(*args, **kwargs)
                 flat = []
@@ -133,6 +133,13 @@ def checkpoint(function, *args, use_reentrant=True, preserve_rng_state=True,
     graph once, releases owned intermediate storage, and backward reexecutes
     its original producers. This path supports only the default context.
     """
+    return _checkpoint_impl(function, args, kwargs, use_reentrant=use_reentrant,
+                            preserve_rng_state=preserve_rng_state, context_fn=context_fn)
+
+
+def _checkpoint_impl(function, args, kwargs, *, use_reentrant=True,
+                     preserve_rng_state=True, context_fn=None, replay=Capture.replay):
+    """Allow a frontend to retain ownership of externally managed parameters."""
     import jittor as jt
 
     if use_reentrant is False:
@@ -149,6 +156,7 @@ def checkpoint(function, *args, use_reentrant=True, preserve_rng_state=True,
     capture.prepare_buffers()
     op = _Rematerialize()
     op.capture = capture
+    op.replay = replay
     op.needs_grad = needs_grad
     op.input_versions = [(value.id, value._autograd_version()) for value in capture.values]
     op.context_fn = context_fn or nullcontext

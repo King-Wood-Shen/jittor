@@ -533,6 +533,34 @@ def _generate_state(base_seed, worker_id):
     return [rng.randrange(0, 2**32) for _ in range(4)]
 
 
+def _parameter_replay(capture, leaves):
+    # ZeRO hooks gather into the registered owner. A detached placeholder
+    # cannot receive those updates, even when it shares the initial storage.
+    managed = [(i, p) for i, p in enumerate(capture.values)
+               if hasattr(p, "ds_id") and hasattr(p, "ds_tensor")]
+    if not managed:
+        return capture.replay(leaves)
+    from contextlib import ExitStack, contextmanager
+    from deepspeed import zero
+    from deepspeed.runtime.zero.partition_parameters import ZeroParamStatus
+
+    @contextmanager
+    def replay():
+        for i, parameter in managed:
+            leaves[i] = parameter
+        with capture.replay(leaves) as fn, ExitStack() as stack:
+            def forward(*args, **kwargs):
+                result = fn(*args, **kwargs)
+                # A post-forward hook may already have released the full
+                # parameter. Retain only those shards through the native VJP.
+                released = [p for _, p in managed if p.ds_status == ZeroParamStatus.NOT_AVAILABLE]
+                if released:
+                    stack.enter_context(zero.GatheredParameters(released))
+                return result
+            yield forward
+    return replay()
+
+
 def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
                 context_fn=None, determinism_check="default", debug=False, **kwargs):
     """Adapt Torch checkpoint to the shared native replay mechanisms.
@@ -555,8 +583,9 @@ def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
     def replay_context():
         return autocast(device_type=device, enabled=enabled, dtype=dtype, cache_enabled=cache_enabled)
 
-    return jt.autograd.checkpoint(fn, *args, preserve_rng_state=preserve_rng_state,
-                                  context_fn=replay_context, **kwargs)
+    from jittor.autograd.checkpoint import _checkpoint_impl
+    return _checkpoint_impl(fn, args, kwargs, preserve_rng_state=preserve_rng_state,
+                            context_fn=replay_context, replay=_parameter_replay)
 
 
 def _default_convert(value):
