@@ -122,6 +122,12 @@ PARALLEL_STYLES = (
 )
 
 
+def checkpoint_wrapper_class():
+    """Return the canonical ``CheckpointWrapper`` module type."""
+    from jittor.compat.fsdp2.activation_checkpoint import _get_wrapper_type
+    return _get_wrapper_type()
+
+
 def register_helper_fidelity():
     """Publish fidelity with the same transaction that installs these helpers."""
     wrap_prefix = "torch.distributed.fsdp.wrap."
@@ -147,6 +153,9 @@ def register_helper_fidelity():
          Fidelity.APPROXIMATE, "Selects the shared checkpoint mode; unsupported engine modes raise explicitly"),
         ("torch.distributed.algorithms._checkpoint.checkpoint_wrapper.checkpoint_wrapper",
          compat_types._checkpoint_wrapper, Fidelity.APPROXIMATE, "Registered module wrapper delegates to shared checkpoint; mode support follows the native engine"),
+        ("torch.distributed.algorithms._checkpoint.checkpoint_wrapper.CheckpointWrapper",
+         checkpoint_wrapper_class(),
+         Fidelity.APPROXIMATE, "Module wrapper delegating forward to shared activation checkpointing"),
         ("torch.distributed.algorithms._checkpoint.checkpoint_wrapper.apply_activation_checkpointing",
          compat_types._apply_activation_checkpointing, Fidelity.APPROXIMATE, "Bottom-up child wrapping with callable policies; root is not wrapped"),
         ("torch.distributed.algorithms._checkpoint.checkpoint_wrapper.checkpoint",

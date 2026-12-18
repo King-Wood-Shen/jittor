@@ -277,6 +277,7 @@ def install_with_registry(dist, torch_module=None, registry=None):
     functional_collectives_mod.AsyncCollectiveTensor = public_helpers.AsyncCollectiveTensor
 
     checkpoint_wrapper_mod.checkpoint_wrapper = compat_types._checkpoint_wrapper
+    checkpoint_wrapper_mod.CheckpointWrapper = public_helpers.checkpoint_wrapper_class()
     checkpoint_wrapper_mod.apply_activation_checkpointing = (
         compat_types._apply_activation_checkpointing)
     checkpoint_wrapper_mod.offload_wrapper = public_helpers.offload_wrapper
