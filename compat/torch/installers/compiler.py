@@ -109,6 +109,62 @@ import abc as _abc
 import typing
 
 
+def _make_fx_pytree():
+    """FX flatteners are scoped to the installed frontend, like utils._pytree."""
+    from types import ModuleType
+    from .utilities import LeafSpec
+
+    module = ModuleType("torch.fx._pytree")
+    handlers = {}
+    matches = {}
+
+    def register_pytree_flatten_spec(cls, flatten_fn_spec, flatten_fn_exact_match_spec=None):
+        handlers[cls] = flatten_fn_spec
+        matches[cls] = flatten_fn_exact_match_spec
+
+    def _deregister_pytree_flatten_spec(cls):
+        del handlers[cls]
+        del matches[cls]
+
+    def tree_flatten_spec(pytree, spec):
+        if isinstance(spec, LeafSpec):
+            return [pytree]
+        if spec.type in handlers:
+            children = handlers[spec.type](pytree, spec)
+        else:
+            nodes = _compiler_context().state["pytree_nodes"]
+            if type(pytree) is not spec.type or spec.type not in nodes:
+                raise RuntimeError("TreeSpec node type mismatch")
+            children, context = nodes[spec.type].flatten_fn(pytree)
+            if context != spec.context:
+                raise RuntimeError("TreeSpec context mismatch")
+        if len(children) != len(spec.children_specs):
+            raise RuntimeError("TreeSpec child count mismatch")
+        leaves = []
+        for child, subspec in zip(children, spec.children_specs):
+            leaves.extend(tree_flatten_spec(child, subspec))
+        return leaves
+
+    def mapping(value, spec):
+        return [value[key] for key in spec.context]
+
+    def sequence(value, spec):
+        return [value[i] for i in range(len(spec.children_specs))]
+
+    def matches_length(value, spec):
+        return len(value) == len(spec.children_specs)
+
+    register_pytree_flatten_spec(dict, mapping, matches_length)
+    register_pytree_flatten_spec(list, sequence, matches_length)
+    register_pytree_flatten_spec(tuple, sequence, matches_length)
+    module.SUPPORTED_NODES = handlers
+    module.SUPPORTED_NODES_EXACT_MATCH = matches
+    module.register_pytree_flatten_spec = register_pytree_flatten_spec
+    module._deregister_pytree_flatten_spec = _deregister_pytree_flatten_spec
+    module.tree_flatten_spec = tree_flatten_spec
+    return module
+
+
 def _compiler_context():
     return get_install_context(jt)
 
@@ -813,6 +869,8 @@ def install(ctx):
     _fx.Proxy = Proxy
     _fx.Node = Node
     _fx.wrap = _api_fx_wrap
+    _fx._pytree = _make_fx_pytree()
+    _modules["torch.fx._pytree"] = _fx._pytree
     _modules["torch.fx"] = _fx
     g.fx = _fx
     # torch._dynamo: minimal importable stubs for libraries that probe or

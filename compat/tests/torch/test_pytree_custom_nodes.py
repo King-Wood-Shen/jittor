@@ -8,6 +8,28 @@ from torch.utils import _pytree as pytree
 
 
 class TestCustomPytreeNodes(unittest.TestCase):
+    def test_fx_cache_flattening_uses_spec_key_order(self):
+        from torch.fx import _pytree as fx
+
+        class Cache:
+            def __init__(self, key, value):
+                self.key, self.value = key, value
+
+        pytree.register_pytree_node(
+            Cache, lambda c: ([c.key, c.value], None),
+            lambda values, context: Cache(*values))
+        self.addCleanup(pytree.SUPPORTED_NODES.pop, Cache)
+        obj = Cache([1], [2])
+        _, spec = pytree.tree_flatten({"cache": obj, "extra": 3})
+        fx.register_pytree_flatten_spec(Cache, lambda c, spec: [c.value, c.key])
+        self.addCleanup(fx._deregister_pytree_flatten_spec, Cache)
+        self.assertEqual(fx.tree_flatten_spec({"extra": 4, "cache": obj}, spec), [2, 1, 4])
+        with self.assertRaises(KeyError):
+            fx.tree_flatten_spec({"cache": obj}, spec)
+        fx.register_pytree_flatten_spec(Cache, lambda c, spec: [])
+        with self.assertRaisesRegex(RuntimeError, "child count"):
+            fx.tree_flatten_spec({"cache": obj, "extra": 4}, spec)
+
     def test_dict_key_order_and_key_types(self):
         keyed, context = pytree._dict_flatten_with_keys({"z": 2, "a": 3})
         self.assertEqual(context, ["z", "a"])
