@@ -162,6 +162,25 @@ def _interpolate(input=None, size=None, scale_factor=None,
     if input is None:
         input = _kw.pop("X")
     ac = False if align_corners is None else align_corners
+    if (mode == "bilinear" and input.ndim == 4 and not antialias
+            and isinstance(scale_factor, (tuple, list))):
+        if size is not None or len(scale_factor) != 2 or min(scale_factor) <= 0:
+            raise ValueError("bilinear interpolation expects two positive scales and no size")
+        n, c, h, w = input.shape
+        sh, sw = scale_factor
+        out_h, out_w = int(h * sh), int(w * sw)
+        if min(out_h, out_w) < 1:
+            raise RuntimeError("Output sizes must be greater than zero")
+        if ac or recompute_scale_factor:
+            return _jt_interpolate(input, size=(out_h, out_w), mode=mode, align_corners=ac)
+        # Preserve the requested scales even when flooring the output sizes.
+        from jittor.nn.functional.interpolation import _interpolate as sample
+        batch, channel, row, col = jt.index((n, c, out_h, out_w))
+        if input.dtype == "float64":
+            row, col = row.float64(), col.float64()
+        x = ((row + 0.5) * (1.0 / sh) - 0.5).clamp(0, h - 1)
+        y = ((col + 0.5) * (1.0 / sw) - 0.5).clamp(0, w - 1)
+        return sample(input, x, y, (batch, channel), mode).cast(input.dtype)
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
                            align_corners=ac, antialias=antialias)
