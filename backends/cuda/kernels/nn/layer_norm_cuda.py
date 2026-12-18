@@ -9,6 +9,18 @@ from jittor._runtime.core_api import _output_requires_grad, _stop_grad_outputs
 from jittor._runtime.dispatch import dispatch_context, native_rule, optional_kernel
 
 
+def _supports_bf16_welford(x, hidden, weight, bias):
+    """Verified CUDA inference layouts for BF16 input and FP32 accumulation."""
+    if hidden not in (1024, 1152, 4096) or not all(
+            isinstance(v, jt.Var) for v in (x, weight, bias)):
+        return False
+    affine_dtype = _jittor_dtype_name(weight.dtype)
+    return (_jittor_dtype_name(x.dtype) == "bfloat16"
+            and (affine_dtype == "bfloat16" or (hidden == 1152 and affine_dtype == "float32"))
+            and _jittor_dtype_name(bias.dtype) == affine_dtype
+            and dispatch_context(x, weight, bias).backend == "cuda")
+
+
 @native_rule("layer_norm_inference")
 def _supports_layer_norm_inference(
         x, normalized_shape, weight, bias, eps, *, allow_bfloat16=False):
@@ -453,9 +465,8 @@ def _layer_norm_no_grad_cuda(
             cuda_src=_block_rows_source_scalar(eps_value, hidden, offset_literal, scale_literal),
         )
         return y
-    if (allow_bfloat16 and hidden in (1024, 4096) and int(x.numel()) > 0
-            and all(_jittor_dtype_name(v.dtype) == "bfloat16" for v in (x, weight, bias))
-            and dispatch_context(x, weight, bias).backend == "cuda"):
+    if (allow_bfloat16 and int(x.numel()) > 0
+            and _supports_bf16_welford(x, hidden, weight, bias)):
         y = jt.code(x.shape, x.dtype, [x, weight, bias],
                     cuda_header=_BF16_WELFORD_HEADER,
                     cuda_src=_bf16_welford_affine_source(hidden, eps_value))
@@ -485,15 +496,15 @@ _BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n
 
 @functools.lru_cache(maxsize=256)
 def _bf16_welford_affine_source(hidden, eps):
-    """BF16 affine inference, width1024/4096: FP32 Welford with explicit FMA.
+    """BF16 input, width 1024/1152/4096: FP32 Welford with explicit FMA.
 
     BF16 rounds differences near halfway values to different outputs when the
     statistics or affine contraction change. Keep the vec4/128-thread reduction
     order of the independently verified Native CUDA reference. This entry is
-    deliberately restricted to BF16 input/affine and the verified width; the
+    restricted to verified input, affine dtype and width combinations; the
     existing float16/float32, scalar and other-width paths are unchanged.
     """
-    assert hidden in (1024, 4096)
+    assert hidden in (1024, 1152, 4096)
     return f"""
     __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
             jt_ln_bf16_state s, float value) {{

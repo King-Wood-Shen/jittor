@@ -17,7 +17,7 @@ from jittor.backends.cuda.kernels.nn.batch_norm_training_cuda import (
     _batch_norm_eval_cuda,
 )
 from jittor.backends.cuda.kernels.nn.group_norm_cuda import _group_norm_cuda
-from jittor.backends.cuda.kernels.nn.layer_norm_cuda import _layer_norm_no_grad_cuda
+from jittor.backends.cuda.kernels.nn.layer_norm_cuda import _layer_norm_no_grad_cuda, _supports_bf16_welford
 from jittor.backends.cuda.kernels.nn.layer_norm_training_cuda import _layer_norm_cuda
 
 
@@ -488,10 +488,8 @@ def layer_norm(
     else:
         # Keep the existing composite statistics for other widths/scalar affine.
         qualified_bf16_affine = (
-            len(normalized_shape) == 1 and int(normalized_shape[0]) in (1024, 4096)
-            and all(isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) == "bfloat16"
-                    for v in (x, weight, bias))
-            and dispatch_context(x, weight, bias).backend == "cuda")
+            len(normalized_shape) == 1
+            and _supports_bf16_welford(x, int(normalized_shape[0]), weight, bias))
         if qualified_bf16_affine:
             fast = _layer_norm_no_grad_cuda(
                 x, normalized_shape, weight, bias, eps, allow_bfloat16=True)
