@@ -347,6 +347,9 @@ def _install_functional(ctx):
     import math
     F.DType = int
     F.math = math
+    if hasattr(F, "__all__"):
+        # The frontend copies the native export list. Keep native exports intact.
+        F.__all__ = [*F.__all__, *(name for name in ("DType", "math") if name not in F.__all__)]
     if hasattr(nn, "relu"): F.relu = nn.relu
     _jt_conv1d = nn.conv1d
     _jt_conv2d = nn.conv2d
