@@ -488,6 +488,12 @@ def _install_nn_extras(nn, registry=None):
 
     _install_module_methods(nn, registry)
 
+    mha_cls = getattr(nn, "MultiheadAttention", None)
+    if mha_cls is not None and not getattr(mha_cls, "_torch_dtype_patched", False):
+        native_mha_init = mha_cls.__init__
+        mha_cls.__init__ = _extra_api.multihead_attention_init
+        mha_cls._torch_dtype_patched = True
+
     linear_cls = getattr(nn, "Linear", None)
     if linear_cls is not None and not getattr(linear_cls, "_torch_dtype_patched", False):
         native_linear_init = linear_cls.__init__
@@ -539,6 +545,7 @@ def _install_nn_extras(nn, registry=None):
     get_install_context(_torch_target).state["nn_extra_native"] = MappingProxyType({
         "dropout_initializers": MappingProxyType(_dropout_initializers),
         "_jt_linear": locals().get("_jt_linear"),
+        "native_mha_init": locals().get("native_mha_init"),
         "native_linear_init": locals().get("native_linear_init"),
         "native_conv1d_init": locals().get("native_conv1d_init"),
         "native_conv2d_init": locals().get("native_conv2d_init"),

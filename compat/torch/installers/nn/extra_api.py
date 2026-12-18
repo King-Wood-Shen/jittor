@@ -777,6 +777,25 @@ def _upsample(input, size=None, scale_factor=None, mode="nearest",
                          mode=mode, align_corners=align_corners)
 
 
+def multihead_attention_init(self, embed_dim, num_heads, dropout=0.0, bias=True,
+                             add_bias_kv=False, add_zero_attn=False, kdim=None,
+                             vdim=None, batch_first=False, device=None, dtype=None,
+                             self_attention=False, encoder_decoder_attention=False):
+    context = get_install_context(jt)
+    target = context.target_namespace
+    init = context.state["nn_extra_native"]["native_mha_init"]
+    if dtype is None:
+        dtype = target.get_default_dtype()
+    init(self, embed_dim, num_heads, dropout, bias, add_bias_kv, add_zero_attn,
+         kdim, vdim, batch_first, device, dtype, self_attention, encoder_decoder_attention)
+    # Native MHA owns a nested Linear. Adoption preserves its raw tensors,
+    # while Torch requires leaf parameters even after a construction-time cast.
+    for name in ("weight", "bias"):
+        value = getattr(self.out_proj, name)
+        if value is not None and not isinstance(value, target.nn.Parameter):
+            self.out_proj.register_parameter(name, target.nn.Parameter(value))
+
+
 def linear_init(self, in_features, out_features, bias=True,
                 device=None, dtype=None):
     """Allocate before reset so registered meta parameters never draw RNG."""
