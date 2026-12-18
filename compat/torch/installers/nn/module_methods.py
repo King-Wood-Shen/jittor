@@ -10,7 +10,7 @@ from jittor import nn
 from jittor.nn.backends import hooks as _backend_hooks
 from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import _rms_norm_training_cuda
 from jittor.backends.cuda.kernels.nn.rms_norm_cuda import _rms_norm_cuda, _rms_norm_source
-from ...context import registry_for
+from ...context import get_install_context, registry_for
 from ...fidelity import Fidelity, register_fidelity
 from ...nested import _torch_register_leaf
 from ...tensor_state import get_tensor_state
@@ -492,6 +492,55 @@ def _state_dict_key_diff(root, state_dict):
     # do not keep one; jittor's BatchNorm has no such buffer at all.
     missing = [k for k in missing if not k.endswith("num_batches_tracked")]
     return missing, unexpected, mismatched
+
+
+def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                          missing_keys, unexpected_keys, error_msgs):
+    """Load one module. The caller walks descendants and owns strict errors."""
+    from jittor._core.state_dict_hooks import _hooks
+
+    for hook, options in _hooks(self, "_load_state_dict_pre_hooks"):
+        args = (state_dict, prefix, local_metadata, strict,
+                missing_keys, unexpected_keys, error_msgs)
+        if options.get("with_module"):
+            hook(self, *args)
+        else:
+            hook(*args)
+
+    local = dict(self._named_vars("state", recurse=False, remove_duplicate=False))
+    if strict:
+        for key in state_dict:
+            if key.startswith(prefix):
+                name, dot, _ = key[len(prefix):].partition(".")
+                if name not in (self._modules if dot else local):
+                    unexpected_keys.append(key)
+    assign = local_metadata.get("assign_to_params_buffers", False)
+    for name, target in local.items():
+        key = prefix + name
+        if key not in state_dict:
+            if strict:
+                missing_keys.append(key)
+            continue
+        value = state_dict[key]
+        if not isinstance(value, jt.Var):
+            error_msgs.append(f"Expected a tensor for {key}, got {type(value)}")
+            continue
+        if tuple(value.shape) != tuple(target.shape):
+            error_msgs.append(f"size mismatch for {key}: {value.shape} vs {target.shape}")
+            continue
+        with jt.no_grad():
+            if assign:
+                if name in dict(self.named_parameters(recurse=False)):
+                    value = get_install_context(jt).target_namespace.nn.Parameter(
+                        value, requires_grad=target.requires_grad)
+                setattr(self, name, value)
+            elif getattr(target, "is_meta", False):
+                if not getattr(value, "is_meta", False):
+                    import warnings
+                    warnings.warn(f"Copying {key} to a meta parameter is a no-op", stacklevel=2)
+            else:
+                source = _preserve_target_dtypes_for_load(self, {name: value})[name]
+                target.copy_(source)
 
 
 def _load_state_dict(self, state_dict, strict=True, assign=False):
@@ -1485,6 +1534,7 @@ def _install_module_methods(nn, registry=None):
     M.named_parameters = _named_parameters
     M.named_buffers = _named_buffers
     M.named_modules = _named_modules
+    M._load_from_state_dict = _load_from_state_dict
     M.load_state_dict = _load_state_dict
     M._parameters = property(_parameter_map_get, _parameter_map_set)
     M.parameters = _parameters
