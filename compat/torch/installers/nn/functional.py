@@ -470,10 +470,15 @@ def _install_functional(ctx):
     from .dropout import dropout as _torch_dropout
     F.dropout = _torch_dropout
 
-    # Torch exposes this runtime annotation via functional star imports.
+    # Older Torch functional modules export runtime annotations through
+    # star imports. Some model definitions evaluate List[Tensor] at import.
+    from typing import List
     F.DType = int
-    if "__all__" in vars(F) and "DType" not in F.__all__:
-        F.__all__ = (*F.__all__, "DType")
+    F.List = List
+    if "__all__" in vars(F):
+        missing = tuple(name for name in ("DType", "List") if name not in F.__all__)
+        if missing:
+            F.__all__ = (*F.__all__, *missing)
     nn.functional = F
     g.nn.functional = nn.functional
     if not hasattr(nn.functional, "cosine_similarity") and hasattr(nn, "cosine_similarity"):
