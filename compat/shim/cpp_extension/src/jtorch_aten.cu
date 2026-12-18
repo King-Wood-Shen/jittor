@@ -22,6 +22,7 @@
 #include "core/var_holder.h"
 #include "core/executor.h"
 #include "ops/op_register.h"
+#include "ops/layout_propagation.h"
 #include "mem/allocator.h"
 #include "runtime/device.h"
 #include "bindings/pyjt/py_obj_holder.h"
@@ -761,6 +762,63 @@ Tensor Tensor::view(IntArrayRef shape) const {
         .get_constructor<jittor::VarPtr, jittor::Var*, jittor::NanoVector>();
     jittor::VarPtr vp = maker(_vh()->var, to_nv(shape));
     return detail::adopt(new jittor::VarHolder(std::move(vp)), true);
+}
+Tensor Tensor::transpose(int64_t dim0, int64_t dim1) const {
+    if (!defined()) throw std::runtime_error("transpose requires a defined tensor");
+    const auto rank = dim();
+    const auto wrap = [rank](int64_t axis) {
+        const int64_t n = rank ? rank : 1;
+        if (axis < -n || axis >= n)
+            throw std::runtime_error("transpose dimension out of range");
+        return axis < 0 ? axis + n : axis;
+    };
+    dim0 = wrap(dim0);
+    dim1 = wrap(dim1);
+    if (dim0 == dim1) return *this;
+    jittor::NanoVector axes;
+    for (int64_t i = 0; i < rank; ++i)
+        axes.push_back(i == dim0 ? dim1 : i == dim1 ? dim0 : i);
+    auto value = jittor::storage_view_transpose(_vh()->var, axes);
+    return detail::adopt(new jittor::VarHolder(std::move(value)), true);
+}
+
+Tensor Tensor::contiguous() const {
+    if (is_contiguous()) return *this;
+    auto value = jittor::contiguous_storage(_vh()->var);
+    return detail::adopt(new jittor::VarHolder(std::move(value)), true);
+}
+
+Tensor Tensor::reshape(IntArrayRef shape) const {
+    if (is_contiguous() || !numel()) return view(shape);
+    // Keep viewable stride groups. Flattening across a permutation boundary
+    // requires a dense copy, unlike view(), which must reject that request.
+    auto target = shape.v;
+    int inferred = -1;
+    int64_t remaining = numel();
+    for (int i = 0; i < static_cast<int>(target.size()); ++i) {
+        if (target[i] == -1 && inferred == -1) {
+            inferred = i;
+        } else {
+            if (target[i] <= 0 || remaining % target[i]) return view(shape);
+            remaining /= target[i];
+        }
+    }
+    if (inferred >= 0) target[inferred] = remaining;
+    else if (remaining != 1) return view(shape);
+
+    int next = static_cast<int>(target.size()) - 1;
+    int64_t span = 1, step = stride(-1);
+    for (int64_t i = dim() - 1; i >= 0; --i) {
+        span *= size(i);
+        if (i && (size(i-1) == 1 || stride(i-1) == span * step)) continue;
+        while (next >= 0 && (span > 1 || target[next] == 1)) {
+            if (span % target[next]) return contiguous().view(shape);
+            span /= target[next--];
+        }
+        if (span != 1) return contiguous().view(shape);
+        if (i) step = stride(i-1);
+    }
+    return view(shape);
 }
 Tensor Tensor::operator[](int64_t i) const {
     // row i along dim 0, as a copy (these exts index for reads/.item()).
