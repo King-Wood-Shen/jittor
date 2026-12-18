@@ -713,14 +713,29 @@ def _torch_getitem(self, slices):
 
     slices = normalize(slices)
     slices = _align_advanced_index(self, slices)
-    # A basic index, natively (`src/bindings/pyjt/py_compat_fast.h`).
-    fast = _owner.jt.core._fast_getitem(self, slices)
-    if fast is not NotImplemented:
-        return fast
-    _context = get_install_context(_owner.jt)
-    _native = _context.state["tensor_native_api"]
-    _orig_getitem = _native['_orig_getitem']
-    out = _orig_getitem(self, slices)
+    if type(slices) is int and getattr(self, "_is_meta_storage", False):
+        # Selecting a row only needs the leading extent. Keep the usual
+        # view and data-owner bookkeeping below without reading storage.
+        if not self.ndim or not -self.shape[0] <= slices < self.shape[0]:
+            raise IndexError("index out of bounds for dimension 0")
+        core = _owner.jt.core
+        result_type = getattr(type(self), "_frontend_result_type", type(self))
+        token = core._set_tensor_frontend_type(result_type)
+        try:
+            out = core.meta_empty(self.shape[1:], _jittor_dtype_name(self.dtype))
+        finally:
+            core._reset_tensor_frontend_type(token)
+        out._jittor_torch_meta = True
+        out.requires_grad = self.requires_grad
+    else:
+        # A basic index, natively (`src/bindings/pyjt/py_compat_fast.h`).
+        fast = _owner.jt.core._fast_getitem(self, slices)
+        if fast is not NotImplemented:
+            return fast
+        _context = get_install_context(_owner.jt)
+        _native = _context.state["tensor_native_api"]
+        _orig_getitem = _native['_orig_getitem']
+        out = _orig_getitem(self, slices)
     if isinstance(out, _NativeVar) and _owner._var_has_cpu_residency_hint(self):
         out = _owner._mark_cpu_like(out, self)
     # The core owns basic-index views and flattens them to their root.
@@ -2008,6 +2023,9 @@ def _api_fill_diagonal(self, fill_value, wrap=False):
 
 
 def _api_zero(self):
+    if getattr(self, "_is_meta_storage", False):
+        self._check_inplace_autograd()
+        return self
     if _fill_captured_state(self, 0):
         return self
     with _new_scope(self, None), _owner.jt.no_grad():
