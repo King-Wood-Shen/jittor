@@ -208,6 +208,10 @@ PyObject* fast_cat(PyObject* tensors, int64 dim) {
     // those casts, including the cast back to torch.cat's common input dtype.
     if (binary_dtype_infer(ns_add, dtype, dtype) != dtype) return not_implemented();
     PyTensorFrontendScope scope(nullptr, items, n, false);
+    // make_empty follows the enclosing frontend request. Let concat's
+    // input-scoped allocation handle indices built on a different device.
+    if (first->placement.explicit_backend && first->placement != current_tensor_placement())
+        return not_implemented();
     if (registered) {
         // torch.cat normalizes to a list before selection; concat then passes
         // a tuple of the promoted inputs to its provider. Keep that observable
