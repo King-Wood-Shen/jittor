@@ -338,7 +338,7 @@ def setitem(x, slices, value):
         if slices.shape == x.shape:
             if isinstance(value, (int, float)):
                 from .._core.var import placement_scope_like as _factory_scope_like
-                with _factory_scope_like(x):
+                with _factory_scope_like(x, override=True):
                     value = jt.array(value, dtype=x.dtype).broadcast(x.shape)
                 return x.assign(slices.ternary(value, x))
             if isinstance(value, jt.Var) and value.shape == [1]:
