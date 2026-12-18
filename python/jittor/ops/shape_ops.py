@@ -122,7 +122,8 @@ def repeat_interleave(x,repeats,dim=None,output_size=None):
         "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
     ):
         value = int(x.item())
-        out = jt.full((index.shape[0],), value, x.dtype)
+        # Keep the input's frontend and placement on the scalar fast path.
+        out = x.new_full((index.shape[0],), value)
         out._jittor_constant_index_value = value
         return out
     return x.getitem(tuple(slice(None) if d != dim else index for d in range(x.ndim)))
