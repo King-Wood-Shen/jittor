@@ -174,6 +174,34 @@ def _to_tensor(pic):
     return _jt.array(arr.copy())
 
 def _resize(img, size, interpolation="bilinear", antialias=True, **kwargs):
+    from PIL import Image
+    if isinstance(img, Image.Image):
+        # PIL sizes are (width, height), while torchvision takes (height, width).
+        dims = [size] if isinstance(size, int) else list(size)
+        limit = kwargs.get("max_size")
+        if len(dims) == 1:
+            short = dims[0]
+            long = short * max(img.size) // min(img.size)
+            if limit is not None:
+                if limit <= short:
+                    raise ValueError("max_size must exceed the requested shorter edge")
+                if long > limit:
+                    short, long = limit * short // long, limit
+            target = (short, long) if img.width <= img.height else (long, short)
+        elif len(dims) == 2 and limit is None:
+            target = (dims[1], dims[0])
+        else:
+            raise ValueError("Expected one edge or two dimensions without max_size")
+        if target == img.size:
+            return img
+        mode = getattr(interpolation, "value", interpolation)
+        if isinstance(mode, str):
+            mode = mode.upper().replace("-", "_")
+            if mode == "NEAREST_EXACT":
+                mode = "NEAREST"
+            mode = getattr(getattr(Image, "Resampling", Image), mode)
+        return img.resize(target, resample=mode)
+
     from jittor.compat.torch.frontend import tensor_frontend
     from jittor.compat.torch.tensor_state import compatibility_owner
     with tensor_frontend(compatibility_owner(_jt).Var, like=img, default_placement=False):
