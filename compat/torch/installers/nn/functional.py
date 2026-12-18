@@ -161,6 +161,11 @@ def _interpolate(input=None, size=None, scale_factor=None,
     _jt_interpolate = _context.state["nn_functional_native"]['_jt_interpolate']
     if input is None:
         input = _kw.pop("X")
+    # Shape bindings accept integer dimensions. Resolve tensor dimensions
+    # through their scalar value without truncating floating point sizes.
+    if isinstance(size, (tuple, list)) and any(isinstance(d, jt.Var) for d in size):
+        from operator import index
+        size = tuple(index(d.item()) if isinstance(d, jt.Var) else d for d in size)
     ac = False if align_corners is None else align_corners
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
