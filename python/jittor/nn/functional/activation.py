@@ -294,7 +294,13 @@ def gelu(x, approximate='none'):
         return fast
     if approximate == 'tanh':
         _sqrt_2_over_pi = 0.7978845608028654
-        return 0.5*x*(1+jt.tanh(_sqrt_2_over_pi*(x+0.044715*(x*x*x))))
+        # CUDA GELU evaluates the polynomial in FP32 before rounding to BF16.
+        # Rounding each intermediate loses small negative activations.
+        promote = jt.flags.use_cuda and _jittor_dtype_name(x.dtype) == "bfloat16"
+        value = x.float32() if promote else x
+        result = 0.5 * value * (1 + jt.tanh(
+            _sqrt_2_over_pi * (value + 0.044715 * (value * value * value))))
+        return result.cast("bfloat16") if promote else result
     elif approximate == 'none':
         # Keep the exact GELU kernel in the tensor's compute dtype. Dividing a
         # float32 Var by a Python float intentionally uses a float64 intermediate
