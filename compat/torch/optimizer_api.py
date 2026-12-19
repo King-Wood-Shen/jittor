@@ -254,6 +254,14 @@ def _load_state_dict_torch(self, state_dict):
             if not isinstance(st, Mapping):
                 raise TypeError("loaded optimizer parameter state must be a mapping")
             st = dict(st)
+            if kind == "adamw":
+                # Prepare moments on the destination parameter before committing
+                # any groups. The shared cast policy keeps step counters intact.
+                from .optimizer_protocol import _cast_state
+                parameter = current_pg["params"][param_index]
+                for key in _TORCH_TO_NATIVE_STATE[kind]:
+                    if key in st:
+                        st[key] = _cast_state(st[key], parameter, key)
             if kind == "adagrad":
                 value = st.get("sum")
                 param = current_pg["params"][param_index]
