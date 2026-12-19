@@ -488,7 +488,7 @@ def layer_norm(
     else:
         # Keep the existing composite statistics for other widths/scalar affine.
         qualified_bf16_affine = (
-            len(normalized_shape) == 1 and int(normalized_shape[0]) in (1024, 4096)
+            len(normalized_shape) == 1 and int(normalized_shape[0]) in (1024, 1152, 4096)
             and all(isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) == "bfloat16"
                     for v in (x, weight, bias))
             and dispatch_context(x, weight, bias).backend == "cuda")
