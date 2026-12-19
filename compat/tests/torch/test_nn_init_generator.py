@@ -248,3 +248,18 @@ def test_kaiming_uniform_accepts_an_explicit_generator(rng_device):
     # fan_in = 4, gain = sqrt(2 / (1 + a^2)), bound = sqrt(3) * gain / sqrt(4)
     assert np.all(np.abs(first) <= 0.5 + 1e-6)
     assert np.any(first != 0)
+
+
+def test_metadata_only_weight_and_bias_initialization():
+    x = torch.empty((2, 3), dtype=torch.bfloat16, device="meta", requires_grad=True)
+    before = _states()
+    host = np.random.get_state()
+    assert torch.nn.init.trunc_normal_(x, std=.02) is x
+    assert torch.nn.init.constant_(x, 0) is x
+    assert torch.nn.init.ones_(x) is x
+    assert torch.nn.init.zeros_(x) is x
+    assert x.is_meta and x.requires_grad and tuple(x.shape) == (2, 3)
+    _same_states(_states(), before)
+    after = np.random.get_state()
+    np.testing.assert_array_equal(host[1], after[1])
+    assert host[2:] == after[2:]
