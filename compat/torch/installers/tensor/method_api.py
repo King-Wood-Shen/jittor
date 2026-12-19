@@ -522,7 +522,7 @@ def _clamp(input, min=None, max=None, min_v=None, max_v=None):
     # jt.clamp(x+3, min_v=0, max_v=6)) call it with min_v/max_v.
     low = min if min is not None else min_v
     high = max if max is not None else max_v
-    if (getattr(input, "_is_meta_storage", False)
+    if (_has_meta_device(input)
             and (low is not None or high is not None)
             and all(v is None or _detached_meta_float_scalar(input, v) for v in (low, high))):
         return _to(input, device="meta", copy=True)
@@ -1773,12 +1773,17 @@ def _bfloat_python_float_mul(self, other):
     return _binary_native('__mul__', wide, other, native_api).cast("bfloat16")
 
 
+def _has_meta_device(value):
+    # Factory tensors can carry the frontend device before conversion to meta storage.
+    return getattr(value, "_is_meta_storage", False) or getattr(value, "_jittor_torch_meta", False)
+
+
 def _detached_meta_pointwise(value, other):
     # Limit metadata propagation to cases without broadcasting or promotion.
-    if not getattr(value, "_is_meta_storage", False):
+    if not _has_meta_device(value):
         return False
     if isinstance(other, _NativeVar):
-        return (getattr(other, "_is_meta_storage", False)
+        return (_has_meta_device(other)
                 and not value.requires_grad and not other.requires_grad
                 and tuple(value.shape) == tuple(other.shape)
                 and _jittor_dtype_name(value.dtype) == _jittor_dtype_name(other.dtype)
@@ -1915,7 +1920,7 @@ def _tensor_pow(self, other):
 def _detached_meta_float_scalar(value, scalar):
     # Floating scalar arithmetic preserves the metadata of a detached operand.
     # The CUDA reciprocal path would otherwise materialize a scalar on meta.
-    return (getattr(value, "_is_meta_storage", False)
+    return (_has_meta_device(value)
             and type(scalar) in (int, float) and not value.requires_grad
             and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32", "float64"))
 

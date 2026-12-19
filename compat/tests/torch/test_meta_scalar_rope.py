@@ -37,3 +37,20 @@ def test_rotary_interpolation_pointwise():
         if device != "meta":
             expected = torch.tensor([1., .5, .1328125, .0078125], device=device)
             assert (y - expected).abs().max().item() < 1e-6
+
+
+def test_rotary_implicit_device():
+    for device in ("meta", "cuda" if torch.cuda.is_available() else "cpu"):
+        with torch.device(device):
+            x = torch.arange(4, dtype=torch.float32)
+            offset = x - 1
+            ramp = torch.clamp(offset / 2, 0, 1).to(device=None, dtype=torch.float)
+            factor = 1 - ramp
+            freq = torch.arange(4).to(device=None, dtype=torch.float)
+            result = freq * (1 - factor)
+        for value in (x, offset, ramp, factor, freq, result):
+            assert value.device.type == device and value.dtype == torch.float32
+            assert tuple(value.shape) == (4,) and not value.requires_grad
+        if device != "meta":
+            expected = torch.tensor([0., 0., 1., 3.], device=device)
+            assert (result - expected).abs().max().item() < 1e-6
