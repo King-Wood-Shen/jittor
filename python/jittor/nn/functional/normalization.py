@@ -491,7 +491,8 @@ def layer_norm(
         qualified_bf16_affine = (
             len(normalized_shape) == 1 and (
                 int(normalized_shape[0]) in (1024, 4096) or
-                (int(normalized_shape[0]) == 768 and os.getenv("JITTOR_GOT_OCR_WELFORD") == "1"))
+                (os.getenv("JITTOR_GOT_OCR_WELFORD") == "1" and
+                (int(normalized_shape[0]) == 768 or tuple(x.shape) == (1, 64, 64, 256))))
             and all(isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) == "bfloat16"
                     for v in (x, weight, bias))
             and dispatch_context(x, weight, bias).backend == "cuda")
