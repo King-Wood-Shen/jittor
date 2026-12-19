@@ -128,13 +128,7 @@ def _acl_bfloat16_rms_norm(value, weight, epsilon):
     return weight * normalized
 
 
-_aimv2_patch_norms = weakref.WeakSet()
-
-
 def _aimv2_rms_norm(module, args, kwargs):
-    if type(module).__name__ == "AIMv2PatchEmbed":
-        _aimv2_patch_norms.add(module.norm)
-        return None
     if (type(module).__name__ != "RMSNorm" or len(args) != 1 or kwargs
             or not jt.flags.no_grad or not jt.flags.use_cuda):
         return None
@@ -143,8 +137,8 @@ def _aimv2_rms_norm(module, args, kwargs):
                 and t.is_cuda for t in (value, weight))
             or value.numel() == 0 or value.shape[-1] != 1024 or tuple(weight.shape) != (1024,)):
         return None
-    if module not in _aimv2_patch_norms:
-        return _rms_norm_cuda(value, weight, module.eps)
+    # The patch tensor is the left operand of the positional and residual
+    # additions. Native preserves its transposed channel layout through the trunk.
     from jittor.backends.cuda.kernels.nn.rms_norm_cuda import _aimv2_patch_mean
     from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import _DirectBf16Rsqrt
     with jt.flag_scope(amp_reg=0):
@@ -266,7 +260,7 @@ def _dispatch_module_call(self, *args, **kwargs):
     inst_fwd = self.__dict__.get("forward", None)
     if inst_fwd is not None and callable(inst_fwd):
         return inst_fwd(*args, **kwargs)
-    if (type(self).__name__ in ("AIMv2PatchEmbed", "RMSNorm")
+    if (type(self).__name__ == "RMSNorm"
             and type(self).__module__.split(".")[-1] == "modeling_aimv2"
             and os.environ.get("JITTOR_OVIS2_ORDERED_RMS") == "1"):
         ordered = _aimv2_rms_norm(self, args, kwargs)
