@@ -1,5 +1,6 @@
 """Random tensor operations."""
 
+import os
 import numpy as np
 import time
 from jittor_core import Var
@@ -59,6 +60,14 @@ def linspace(start, end, steps):
     import jittor as jt
     if steps > 1:
         res = jt.index((steps,))[0]
+        if jt.flags.use_cuda and os.getenv("JITTOR_OVISOCR2_CUDA_LINSPACE") == "1":
+            # CUDA Torch computes the second half from the end to limit
+            # cancellation when generating the vision interpolation grid.
+            first, last = np.float32(start), np.float32(end)
+            step = float((last - first) / np.float32(steps - 1))
+            return jt.where(res < steps // 2,
+                            res * step + float(first),
+                            float(last) - (steps - 1 - res) * step)
         res = res*float((end-start)/(steps-1))+start
         # Pin the endpoint instead of trusting the accumulated rounding.
         res = jt.cat([res[:-1], jt.array([end], dtype=res.dtype)])
