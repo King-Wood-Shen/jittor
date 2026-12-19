@@ -453,7 +453,9 @@ def _layer_norm_no_grad_cuda(
             cuda_src=_block_rows_source_scalar(eps_value, hidden, offset_literal, scale_literal),
         )
         return y
-    if (allow_bfloat16 and hidden in (1024, 4096) and int(x.numel()) > 0
+    use_welford = hidden in (1024, 4096) or (
+        hidden == 768 and os.getenv("JITTOR_GOT_OCR_WELFORD") == "1")
+    if (allow_bfloat16 and use_welford and int(x.numel()) > 0
             and all(_jittor_dtype_name(v.dtype) == "bfloat16" for v in (x, weight, bias))
             and dispatch_context(x, weight, bias).backend == "cuda"):
         y = jt.code(x.shape, x.dtype, [x, weight, bias],
@@ -485,7 +487,7 @@ _BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n
 
 @functools.lru_cache(maxsize=256)
 def _bf16_welford_affine_source(hidden, eps):
-    """BF16 affine inference, width1024/4096: FP32 Welford with explicit FMA.
+    """BF16 affine inference, widths 1024/4096 and opt-in 768: FP32 Welford with explicit FMA.
 
     BF16 rounds differences near halfway values to different outputs when the
     statistics or affine contraction change. Keep the vec4/128-thread reduction
@@ -493,7 +495,7 @@ def _bf16_welford_affine_source(hidden, eps):
     deliberately restricted to BF16 input/affine and the verified width; the
     existing float16/float32, scalar and other-width paths are unchanged.
     """
-    assert hidden in (1024, 4096)
+    assert hidden in (768, 1024, 4096)
     return f"""
     __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
             jt_ln_bf16_state s, float value) {{
