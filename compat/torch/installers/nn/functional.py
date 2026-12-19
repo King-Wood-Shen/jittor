@@ -478,6 +478,15 @@ def _install_functional(ctx):
     from .dropout import dropout as _torch_dropout
     F.dropout = _torch_dropout
 
+    def _none_or_dtype(input):
+        if input is None:
+            return None
+        if isinstance(input, jt.Var):
+            return input.dtype
+        raise RuntimeError("input to _none_or_dtype() must be None or torch.Tensor")
+
+    F._none_or_dtype = _none_or_dtype
+
     nn.functional = F
     g.nn.functional = nn.functional
     if not hasattr(nn.functional, "cosine_similarity") and hasattr(nn, "cosine_similarity"):
