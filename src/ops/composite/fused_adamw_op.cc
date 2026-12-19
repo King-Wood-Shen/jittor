@@ -9,10 +9,10 @@ FusedAdamwOp::FusedAdamwOp(
     vector<Var*>&& parameters, vector<Var*>&& moments,
     vector<Var*>&& variances, vector<Var*>&& gradients, Var* step,
     float64 lr, float64 beta1, float64 beta2,
-    float64 weight_decay, float64 eps)
+    float64 weight_decay, float64 eps, bool subtract_decay)
     : parameters(parameters), moments(moments), variances(variances),
       gradients(gradients), step(step), lr(lr), beta1(beta1), beta2(beta2),
-      weight_decay(weight_decay), eps(eps) {
+      weight_decay(weight_decay), eps(eps), subtract_decay(subtract_decay) {
     USER_CHECKop(parameters.size(),>,0);
     USER_CHECKop(parameters.size(),==,moments.size());
     USER_CHECKop(parameters.size(),==,variances.size());
@@ -59,6 +59,7 @@ void FusedAdamwOp::infer_shape() {
 
 void FusedAdamwOp::jit_prepare(JK& jk) {
     jk << "«N=" << parameters.size();
+    jk << "«SUBTRACT_DECAY:" << (subtract_decay ? '1' : '0');
     add_jit_define(jk, "T", parameters[0]->dtype());
 }
 
@@ -72,7 +73,7 @@ void FusedAdamwOp::jit_prepare(JK& jk) {
 // The tensors of one launch travel in the kernel's arguments: pointers, sizes,
 // and the first block of each, so a block finds its tensor by a short scan.
 // The arithmetic is the decoupled-weight-decay form the torch front end uses:
-//   p = p * (1 - lr * wd)
+//   p = p * (1 - lr * wd), or p -= (lr * wd) * p for explicit fused FP32
 //   m = b1 * m + (1 - b1) * g
 //   v = b2 * v + (1 - b2) * g * g
 //   p = p - m * (lr / (1 - b1^t)) / (sqrt(v) / sqrt(1 - b2^t) + eps)
@@ -101,11 +102,12 @@ struct AdamwStep {
     float step_size, correction, decay, beta1, beta2, eps;
 };
 
-// One element. The casts round through the parameter's type exactly where the
-// per-parameter path stores and reloads, so the two agree bit for bit.
+// Explicit fused FP32 subtracts the decay in one rounded operation. The
+// default foreach path first rounds the multiplier, then multiplies.
 __device__ __forceinline__ void adamw_element(const AdamwStep& s, float grad, float& p,
                                               float& m, float& v) {
-    const float param = float(T(p * s.decay));
+    const float param = @if(SUBTRACT_DECAY, 1, 0)
+        ? __fmaf_rn(-s.decay, p, p) : float(T(p * s.decay));
     const float moment = s.beta1 * m + (1.f - s.beta1) * grad;
     const float variance = s.beta2 * v + (1.f - s.beta2) * grad * grad;
     m = float(T(moment));
@@ -137,7 +139,8 @@ __global__ void fused_adamw_kernel(AdamwLaunch launch, const float* step, float 
         const double n = *step;
         shared_step_size = (float)(rate / (1.0 - ::pow((double)beta1, n)));
         shared_correction = (float)sqrt(1.0 - ::pow((double)beta2, n));
-        shared_decay = 1.f - rate * weight_decay;
+        shared_decay = @if(SUBTRACT_DECAY, 1, 0)
+            ? rate * weight_decay : 1.f - rate * weight_decay;
     }
     __syncthreads();
     if (shared_skip) return;

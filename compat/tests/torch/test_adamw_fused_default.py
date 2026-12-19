@@ -33,6 +33,28 @@ def _train(fused=None, steps=4):
 
 @unittest.skipIf(not _test_capability.check_accelerator("cuda", backend=jt).enabled,
                  "no usable CUDA in this build")
+class TestAdamwDecayRounding(unittest.TestCase):
+    def test_explicit_fused_and_default_decay(self):
+        # These FP32 inputs distinguish subtracting the decay from applying
+        # a pre-rounded multiplier. Five values also exercise the scalar tail.
+        x = np.array([-.01055908203125, -.01214599609375, 0., 1., .01055908203125],
+                     dtype=np.float32)
+        rate = np.float32(1e-4) * np.float32(.1)
+        subtract = (x.astype(np.float64) * (1. - float(rate))).astype(np.float32)
+        multiply = x * (np.float32(1.) - rate)
+        self.assertFalse(np.array_equal(subtract, multiply))
+        with jt.flag_scope(use_cuda=1):
+            for fused, expected in ((True, subtract), (None, multiply), (True, subtract)):
+                p = torch.nn.Parameter(torch.tensor(x, device="cuda"))
+                opt = torch.optim.AdamW([p], lr=1e-4, weight_decay=.1, fused=fused)
+                p.grad = torch.zeros_like(p)
+                opt.step()
+                self.assertTrue(p.is_cuda)
+                np.testing.assert_array_equal(p.detach().cpu().numpy(), expected)
+
+
+@unittest.skipIf(not _test_capability.check_accelerator("cuda", backend=jt).enabled,
+                 "no usable CUDA in this build")
 class TestAdamwFusedByDefault(unittest.TestCase):
     def setUp(self):
         from jittor.backends.cuda.kernels.optim import fused_adamw_cuda

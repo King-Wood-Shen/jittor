@@ -41,7 +41,8 @@ def _supports(entries, *args, **kwargs):
     return True
 
 
-def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps):
+def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps,
+                              *, subtract_decay=False):
     """(new parameter, new moment, new variance) per entry, in entry order.
 
     An entry is (parameter, moment, variance, gradient, steps taken so far);
@@ -61,7 +62,7 @@ def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps):
         key = (0 if hyper is not None else int(entry[4]),
                var_dtype_name(entry[0]), entry[0].device_id)
         groups.setdefault(key, []).append(index)
-    for (steps, _, device_id), indices in groups.items():
+    for (steps, dtype, device_id), indices in groups.items():
         reference = entries[indices[0]][0]
         # A copy of an unplaced scalar can keep FollowRuntime placement even
         # when its device_id is the parameter's CUDA index. Construct the step
@@ -82,7 +83,8 @@ def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps):
             out = jt.fused_adamw(
                 [entries[i][0] for i in batch], [entries[i][1] for i in batch],
                 [entries[i][2] for i in batch], [entries[i][3] for i in batch],
-                step, float(lr), float(beta1), float(beta2), float(weight_decay), float(eps))
+                step, float(lr), float(beta1), float(beta2), float(weight_decay), float(eps),
+                subtract_decay and dtype == "float32")
             for position, index in enumerate(batch):
                 results[index] = (out[position], out[count + position], out[2 * count + position])
     return results
@@ -90,5 +92,6 @@ def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps):
 
 #: Takes ``[step, lr]`` as a device Var in place of the learning rate.
 _cuda_fused_adamw_updates.accepts_live_step = True
+_cuda_fused_adamw_updates.supports_subtractive_decay = True
 
 register_kernel("optim.adamw_fused", "cuda", _cuda_fused_adamw_updates, supports=_supports)

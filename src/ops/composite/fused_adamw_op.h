@@ -11,11 +11,12 @@ struct FusedAdamwOp : Op {
     vector<Var*> new_parameters, new_moments, new_variances;
     Var* step;
     float64 lr, beta1, beta2, weight_decay, eps;
+    bool subtract_decay;
     // Whether `order_after_readers` has run: once, at construction.
     bool ordered = false;
 
     // @attrs(multiple_outputs)
-    FusedAdamwOp(vector<Var*>&& parameters, vector<Var*>&& moments, vector<Var*>&& variances, vector<Var*>&& gradients, Var* step, float64 lr, float64 beta1, float64 beta2, float64 weight_decay, float64 eps);
+    FusedAdamwOp(vector<Var*>&& parameters, vector<Var*>&& moments, vector<Var*>&& variances, vector<Var*>&& gradients, Var* step, float64 lr, float64 beta1, float64 beta2, float64 weight_decay, float64 eps, bool subtract_decay=false);
 
     const char* name() const override { return "fused_adamw"; }
     VarPtr grad(Var* out, Var* dout, Var* v, int v_index) override;

@@ -118,15 +118,21 @@ def _adam_step(self, loss, retain_graph, closure, kwargs, decoupled_weight_decay
                     continue
                 param_steps[i] = int(param_steps[i]) + 1
                 stepped.append(i)
+            # Explicit fused AdamW and the default foreach update use
+            # different rounding for decoupled weight decay.
+            decay_options = {}
+            if fused is True and getattr(fused_impl, "supports_subtractive_decay", False):
+                decay_options["subtract_decay"] = True
             lr_arg = lr
             if step_capture.active():   # a replay advances these without step()
                 lr_arg = step_capture.live_fused_update(
                     fused_impl, lr, param_steps, stepped, lambda g=pg: g.get("lr", self.lr),
                     lambda g=pg: (tuple(g.get("betas", self.betas)),
-                                  g.get("weight_decay", self.weight_decay), g.get("eps", self.eps)),
+                                  g.get("weight_decay", self.weight_decay), g.get("eps", self.eps),
+                                  g.get("fused", getattr(self, "fused", None))),
                     self.__dict__.get("_amp_found_inf"), self)
             updates = fused_impl(
-                active, lr_arg, b0, b1, weight_decay, eps)
+                active, lr_arg, b0, b1, weight_decay, eps, **decay_options)
             with _optimizer_write_scope():
                 for (p, m, v, _, _), (new_p, new_m, new_v) in zip(
                         active, updates):  # fused_adamw keeps each input's dtype
