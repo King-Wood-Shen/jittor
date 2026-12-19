@@ -1,6 +1,7 @@
 """FlashAttention adapter implementation."""
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+import os
 import pathlib
 from types import ModuleType
 from typing import Optional, Tuple
@@ -273,6 +274,11 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
         _check_dropout_backward(q, dropout, needs_grad)
         if (packed_low_level is not None and not needs_grad and dropout == 0.0
                 and not return_attn_probs):
+            # With bottom-right alignment a single query sees every key.
+            # Mirror flash_api.cpp so full-context decode can use split-KV.
+            if (causal and q.shape[1] == 1 and k.shape[1] > 0 and wl == wr == -1
+                    and alibi_slopes is None and os.getenv("JITTOR_MPO_DENSE_DECODE") == "1"):
+                causal = False
             # Transposed views can expose logical strides after the bridge
             # materializes dense storage. Give the direct kernel matching strides.
             return _call_packed(packed_low_level.fwd, q.contiguous(), k.contiguous(),
