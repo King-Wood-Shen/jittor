@@ -480,7 +480,8 @@ def _install_tensor_methods(g, Var, _DTYPE_OBJS=None):
     # of silently calling every intermediate a leaf.
     Var.is_leaf = property(_api_is_leaf)
     Var.is_sparse = property(_api_is_sparse)
-    register_api_bindings(Var, 'torch.Tensor', ('is_sparse',), Fidelity.EXACT,
+    Var.layout = property(lambda self: g.strided)
+    register_api_bindings(Var, 'torch.Tensor', ('is_sparse', 'layout'), Fidelity.EXACT,
                           'Native Var has dense storage; sparse construction is unsupported.')
     # torch's nested-tensor flag; jittor has no nested tensors -> always False.
     if not hasattr(Var, "is_nested"):
