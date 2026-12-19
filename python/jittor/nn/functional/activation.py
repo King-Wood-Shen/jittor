@@ -294,7 +294,12 @@ def gelu(x, approximate='none'):
         return fast
     if approximate == 'tanh':
         _sqrt_2_over_pi = 0.7978845608028654
-        return 0.5*x*(1+jt.tanh(_sqrt_2_over_pi*(x+0.044715*(x*x*x))))
+        # Round once at the output. In BF16, rounding tanh before adding
+        # one can erase small negative activations entirely.
+        bf16 = _jittor_dtype_name(x.dtype) == 'bfloat16'
+        z = x.float32() if bf16 else x
+        result = 0.5 * z * (1 + jt.tanh(_sqrt_2_over_pi * (z + 0.044715 * (z * z * z))))
+        return result.cast('bfloat16') if bf16 else result
     elif approximate == 'none':
         # Keep the exact GELU kernel in the tensor's compute dtype. Dividing a
         # float32 Var by a Python float intentionally uses a float64 intermediate
