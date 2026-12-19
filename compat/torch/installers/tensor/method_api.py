@@ -520,6 +520,12 @@ def _clamp(input, min=None, max=None, min_v=None, max_v=None):
     # accept BOTH torch (min/max) and jittor-native (min_v/max_v) kwarg names:
     # this override REPLACES jt.clamp, and jittor's own ops (e.g. nn.hardswish ->
     # jt.clamp(x+3, min_v=0, max_v=6)) call it with min_v/max_v.
+    low = min if min is not None else min_v
+    high = max if max is not None else max_v
+    if (getattr(input, "_is_meta_storage", False)
+            and (low is not None or high is not None)
+            and all(v is None or _detached_meta_float_scalar(input, v) for v in (low, high))):
+        return _to(input, device="meta", copy=True)
     _context = get_install_context(_owner.jt)
     _native = _context.state["tensor_native_api"]
     _native_clamp = _native['_native_clamp']
@@ -1767,7 +1773,22 @@ def _bfloat_python_float_mul(self, other):
     return _binary_native('__mul__', wide, other, native_api).cast("bfloat16")
 
 
+def _detached_meta_pointwise(value, other):
+    # Limit metadata propagation to cases without broadcasting or promotion.
+    if not getattr(value, "_is_meta_storage", False):
+        return False
+    if isinstance(other, _NativeVar):
+        return (getattr(other, "_is_meta_storage", False)
+                and not value.requires_grad and not other.requires_grad
+                and tuple(value.shape) == tuple(other.shape)
+                and _jittor_dtype_name(value.dtype) == _jittor_dtype_name(other.dtype)
+                and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32", "float64"))
+    return _detached_meta_float_scalar(value, other)
+
+
 def _tensor_add(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 0)
@@ -1777,6 +1798,8 @@ def _tensor_add(self, other):
 
 
 def _tensor_radd(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 1)
@@ -1795,6 +1818,8 @@ def _tensor_sub_dispatch(self, other):
 
 
 def _tensor_sub(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     # Torch leaves subtraction of two float32 tensors in float32 under
     # autocast. Jittor's global amp_reg otherwise lowers this fall-through op.
     if _amp_context.torch_autocast_active() and isinstance(other, _NativeVar):
@@ -1807,6 +1832,8 @@ def _tensor_sub(self, other):
 
 
 def _tensor_rsub(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 3)
@@ -1816,6 +1843,8 @@ def _tensor_rsub(self, other):
 
 
 def _tensor_mul(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     half_scalar = _bfloat_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
@@ -1841,6 +1870,8 @@ def _tensor_mul(self, other):
 
 
 def _tensor_rmul(self, other):
+    if _detached_meta_pointwise(self, other):
+        return _to(self, device="meta", copy=True)
     half_scalar = _bfloat_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
