@@ -456,8 +456,12 @@ def layer_norm(
             raise ValueError("layer_norm {} must match normalized_shape".format(name))
     weight = 1.0 if weight is None else weight
     bias = 0.0 if bias is None else bias
+    # Torch autocast also protects FP32 inputs. A half-preference
+    # register can otherwise narrow intermediate reductions even when
+    # both the input and the result are reported as FP32.
     if (_amp_prefers_half()
-            and _jittor_dtype_name(x.dtype) in ("float16", "bfloat16")):
+            and (_jittor_dtype_name(x.dtype) in ("float16", "bfloat16")
+                 or (_torch_autocast_active() and _jittor_dtype_name(x.dtype) == "float32"))):
         # Widen the whole body, not just the input: every float op built while
         # the register is set is lowered again, so an fp32-spelled intermediate
         # does not survive. ATen keeps layer_norm on its float32 autocast list
