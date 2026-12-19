@@ -388,6 +388,13 @@ def onnx_export(*args, **kwargs):
 def _api_rsqrt(x):
     from ..amp import _preserve_autocast_arithmetic
     from jittor._core.dtypes import dtype_name
+    # Match CUDA rsqrtf's single rounding in FP32 inference. Taking sqrt
+    # and dividing separately changes BF16 rounding after normalization.
+    if (jt.flags.use_cuda and jt.flags.no_grad and isinstance(x, jt.Var)
+            and dtype_name(x.dtype) == "float32" and not getattr(x, "_is_meta_storage", False)
+            and x.is_cuda and x.numel() > 0):
+        from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import _DirectBf16Rsqrt
+        return _DirectBf16Rsqrt.apply(x)
     if (_preserve_autocast_arithmetic()
             and dtype_name(x.dtype) == "float32"):
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
