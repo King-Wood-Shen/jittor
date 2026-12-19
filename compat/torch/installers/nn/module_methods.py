@@ -128,6 +128,32 @@ def _acl_bfloat16_rms_norm(value, weight, epsilon):
     return weight * normalized
 
 
+_aimv2_patch_norms = weakref.WeakSet()
+
+
+def _aimv2_rms_norm(module, args, kwargs):
+    if type(module).__name__ == "AIMv2PatchEmbed":
+        _aimv2_patch_norms.add(module.norm)
+        return None
+    if (type(module).__name__ != "RMSNorm" or len(args) != 1 or kwargs
+            or not jt.flags.no_grad or not jt.flags.use_cuda):
+        return None
+    value, weight = args[0], module.weight
+    if (not all(isinstance(t, jt.Var) and _jittor_dtype_name(t.dtype) == "bfloat16"
+                and t.is_cuda for t in (value, weight))
+            or value.numel() == 0 or value.shape[-1] != 1024 or tuple(weight.shape) != (1024,)):
+        return None
+    if module not in _aimv2_patch_norms:
+        return _rms_norm_cuda(value, weight, module.eps)
+    from jittor.backends.cuda.kernels.nn.rms_norm_cuda import _aimv2_patch_mean
+    from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import _DirectBf16Rsqrt
+    with jt.flag_scope(amp_reg=0):
+        x = value.float32()
+        mean = _aimv2_patch_mean(x * x)
+        inverse = _DirectBf16Rsqrt.apply(mean + module.eps)
+        return (x * inverse).cast("bfloat16") * weight
+
+
 def _standard_rms_norm(self, args, kwargs):
     """A fused RMS norm for the standard single-argument shape, or None."""
     cls_name = type(self).__name__
@@ -240,6 +266,12 @@ def _dispatch_module_call(self, *args, **kwargs):
     inst_fwd = self.__dict__.get("forward", None)
     if inst_fwd is not None and callable(inst_fwd):
         return inst_fwd(*args, **kwargs)
+    if (type(self).__name__ in ("AIMv2PatchEmbed", "RMSNorm")
+            and type(self).__module__.split(".")[-1] == "modeling_aimv2"
+            and os.environ.get("JITTOR_OVIS2_ORDERED_RMS") == "1"):
+        ordered = _aimv2_rms_norm(self, args, kwargs)
+        if ordered is not None:
+            return ordered
     rms_norm = _standard_rms_norm(self, args, kwargs)
     if rms_norm is not None:
         return rms_norm

@@ -479,3 +479,43 @@ def multihead_rms_norm_cuda(x, gamma, scale=None, min_norm=1e-12):
 
 
 __all__ = ["multihead_rms_norm_cuda"]
+
+
+def _aimv2_patch_mean(square):
+    """FP32 mean for the transposed 1024-channel AIMv2 patch projection.
+
+    The reference reduces a strided channel axis. Keep its arithmetic order
+    even after the frontend materializes the transposed tensor. Each row uses
+    16 groups of 4 lanes, with 4 independent accumulators per lane.
+    """
+    if int(square.shape[-1]) != 1024 or _jittor_dtype_name(square.dtype) != "float32":
+        raise ValueError("Expected 1024 FP32 squared channels")
+    return jt.code(tuple(square.shape[:-1]) + (1,), "float32", [square.contiguous()],
+                   cuda_src=r"""
+    __global__ static void patch_mean(const float* x, float* y) {
+        const int t = threadIdx.x;
+        const float* row = x + 1024LL * blockIdx.x;
+        float sum[4] = {};
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            #pragma unroll
+            for (int j = 0; j < 4; ++j)
+                sum[j] = __fadd_rn(sum[j], row[256*i + 64*j + t]);
+        }
+        float s = __fadd_rn(__fadd_rn(__fadd_rn(sum[0], sum[1]), sum[2]), sum[3]);
+        s = __fadd_rn(s, __shfl_down_sync(0xffffffffu, s, 2, 4));
+        s = __fadd_rn(s, __shfl_down_sync(0xffffffffu, s, 1, 4));
+        __shared__ float partial[16];
+        if (t % 4 == 0) partial[t / 4] = s;
+        __syncthreads();
+        if (t < 4) {
+            float v = partial[t];
+            for (int i = 4; i < 16; i += 4) v = __fadd_rn(v, partial[i+t]);
+            v = __fadd_rn(v, __shfl_down_sync(15u, v, 2, 4));
+            v = __fadd_rn(v, __shfl_down_sync(15u, v, 1, 4));
+            if (t == 0) y[blockIdx.x] = v * (1.0f / 1024);
+        }
+    }
+    patch_mean<<<in0->num / 1024, 64>>>(in0_p, out0_p);
+    CHECK(cudaGetLastError() == cudaSuccess);
+    """)
