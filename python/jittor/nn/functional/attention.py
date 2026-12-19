@@ -450,7 +450,8 @@ def scaled_dot_product_attention(
     block = _query_block(query, key, is_causal)
     if block is None:
         return _composite(
-            query, key, value, attn_mask, probability, is_causal, scale_factor, query_dtype
+            query, key, value, attn_mask, probability, is_causal, scale_factor, query_dtype,
+            split_scale=_math_only,
         )
     # Softmax is per query row, so blocks of rows are exact; each block's
     # scores are dead once its output is, and the executor runs the blocks in
@@ -471,6 +472,7 @@ def scaled_dot_product_attention(
                 False,
                 scale_factor,
                 query_dtype,
+                split_scale=_math_only,
             )
         )
     return jt.concat(outputs, dim=-2)
@@ -509,7 +511,7 @@ def _query_block(query, key, is_causal):
     return max(1, _SCORE_CHUNK_BYTES // per_query)
 
 
-def _composite(query, key, value, attn_mask, probability, is_causal, scale_factor, query_dtype):
+def _composite(query, key, value, attn_mask, probability, is_causal, scale_factor, query_dtype, *, split_scale=False):
     """Attention built from matmuls and a softmax, for calls without a backward."""
     if _jittor_dtype_name(query.dtype) in ("float16", "bfloat16"):
         with _opmath_scope(query):
@@ -522,10 +524,16 @@ def _composite(query, key, value, attn_mask, probability, is_causal, scale_facto
                 is_causal,
                 scale_factor,
                 query_dtype,
+                split_scale=split_scale,
             )
     query_length = int(query.shape[-2])
     source_length = int(key.shape[-2])
-    if scale_factor != 1.0:
+    if split_scale and scale_factor != 1.0:
+        # The Torch math backend rounds each scaled operand before the dot product.
+        magnitude = math.sqrt(abs(scale_factor))
+        query = query * math.copysign(magnitude, scale_factor)
+        key = key * magnitude
+    elif scale_factor != 1.0:
         # Fold the softmax scale into Q rather than into the N x N scores.
         # `(q*s) @ k^T` equals `s * (q @ k^T)` exactly, but the multiply then
         # touches batch*heads*Lq*head_dim elements instead of
