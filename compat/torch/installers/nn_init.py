@@ -181,14 +181,31 @@ def constant_(tensor, val=0.0, *, value=None):
 
 
 def trunc_normal_(tensor, mean=0.0, std=1.0, a=-2.0, b=2.0, generator=None):
-    if generator is not None:
-        raise NotImplementedError("trunc_normal_ has no native explicit-generator implementation")
-    if _not_var(tensor): return tensor
-    import numpy as _np
-    # simple clamp of a normal sample (no scipy dependency)
-    x = _np.random.normal(mean, std, tensor.shape).astype("float32")
-    x = _np.clip(x, mean + a * std, mean + b * std)
-    return _assign(tensor, _jt2.array(x).cast(_jittor_dtype_name(tensor.dtype)))
+    """Draw from the conditional normal distribution on the absolute interval [a, b]."""
+    import math
+    import warnings
+
+    if _not_var(tensor):
+        return tensor
+    dtype, compute_dtype = _initialization_dtype(tensor)
+    mean, std, a, b = map(float, (mean, std, a, b))
+    if not std > 0 or not a <= b:
+        raise ValueError("trunc_normal_ requires positive std and ordered bounds")
+    if mean < a - 2 * std or mean > b + 2 * std:
+        warnings.warn("mean is more than 2 std from [a, b] in trunc_normal_", stacklevel=2)
+    if getattr(tensor, "is_meta", False):
+        return tensor
+    # erf is 2 * CDF - 1. Transform before narrowing to avoid rounding
+    # uniform draws to +/-1 in low precision near the tails.
+    scale = std * math.sqrt(2.0)
+    low, high = math.erf((a - mean) / scale), math.erf((b - mean) / scale)
+    target = get_install_context(jt).target_namespace
+    with jt.no_grad(), device_scope_like(tensor):
+        draw = target.rand(tuple(tensor.shape), dtype=compute_dtype,
+                           device=tensor.device, generator=generator)
+        uniform = draw * (high - low) + low
+        values = (uniform.erfinv() * scale + mean).clamp(a, b)
+        return _assign(tensor, values.cast(dtype))
 
 
 def _fan(t):
@@ -386,6 +403,6 @@ def _install_init_aliases(registry=None):
          "_calculate_correct_fan", "dirac_", "orthogonal_", "sparse_"),
         Fidelity.APPROXIMATE,
         "Native initialization with retained trainability; generator arguments "
-        "are not fully honored, truncated normal clamps samples, and some "
+        "are not fully honored and some "
         "initializers use NumPy host sampling",
     )

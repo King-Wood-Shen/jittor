@@ -28,7 +28,7 @@ def rng_device(request):
     return require_rng_device(request.param)
 
 
-@pytest.mark.parametrize("name", ["uniform_", "normal_"])
+@pytest.mark.parametrize("name", ["uniform_", "normal_", "trunc_normal_"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 def test_private_initialization_preserves_global_streams_and_replays(name, dtype, rng_device):
     torch.manual_seed(127)
@@ -281,3 +281,21 @@ def test_meta_embedding_padding_row():
             with pytest.raises(IndexError):
                 x.data[invalid]
     assert x.is_meta and x.requires_grad
+
+
+def test_trunc_normal_absolute_bounds_and_alias(rng_device):
+    std = 768 ** -0.5
+    torch.manual_seed(42)
+    x = torch.zeros((2, 768), device=rng_device, requires_grad=True)
+    alias = x.detach()
+    assert torch.nn.init.trunc_normal_(x, std=std, a=-2 * std, b=2 * std) is x
+    values = _array(x)
+    np.testing.assert_array_equal(values, _array(alias))
+    assert np.max(np.abs(values)) <= 2 * std + 1e-7
+    # Theoretical standard deviation for a normal truncated at +/-2 sigma.
+    assert 0.80 < values.std() / std < 0.96
+    assert np.unique(values).size > 1500
+    assert x.is_leaf and x.requires_grad and x.device.type == rng_device
+    torch.manual_seed(42)
+    torch.nn.init.trunc_normal_(x, std=std, a=-2 * std, b=2 * std)
+    np.testing.assert_array_equal(values, _array(x))
