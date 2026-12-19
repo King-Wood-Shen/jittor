@@ -20,3 +20,16 @@ def test_linear_explicit_width(length, width, align):
     np.testing.assert_allclose(y.detach().cpu().numpy(), expected[None], atol=4e-5, rtol=1e-6)
     y.sum().backward()
     np.testing.assert_allclose(x.grad.detach().cpu().numpy().sum(axis=1), width, atol=4e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA BF16")
+@pytest.mark.parametrize("width", [27, 79])
+def test_linear_bf16_output(width):
+    data = np.arange(27 * 3, dtype=np.float32).reshape(1, 27, 3) / 8
+    x = torch.tensor(data, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
+    y = torch.nn.functional.interpolate(x, size=width, mode="linear")
+    assert y.dtype == x.dtype and y.device == x.device
+    pos = (np.arange(width) + 0.5) * 27 / width - 0.5
+    ref = np.stack([np.interp(pos, np.arange(27), v) for v in data[0].T])
+    expected = torch.tensor(ref[None].astype(np.float32), device="cuda", dtype=torch.bfloat16)
+    np.testing.assert_array_equal(y.float().cpu().numpy(), expected.float().cpu().numpy())

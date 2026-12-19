@@ -167,8 +167,13 @@ def _interpolate(input=None, size=None, scale_factor=None,
         if len(width) != 1 or antialias or recompute_scale_factor:
             raise ValueError("linear interpolation expects one explicit size without antialias or recomputation")
         # A singleton height leaves only the width weights in bilinear resize.
-        return _jt_interpolate(input.unsqueeze(-2), size=(1, width[0]),
+        result = _jt_interpolate(input.unsqueeze(-2), size=(1, width[0]),
                                mode="bilinear", align_corners=ac).squeeze(-2)
+        # The resize kernel accumulates BF16 in FP32. Restore the API dtype
+        # before consumers such as relative-position contractions.
+        if _jittor_dtype_name(input.dtype) == "bfloat16":
+            return result.to(input.dtype)
+        return result
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
                            align_corners=ac, antialias=antialias)
