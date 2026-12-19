@@ -1,5 +1,6 @@
 """CUDA softmax kernels owned by the neural-network backend domain."""
 
+import os
 import jittor as jt
 from jittor import nn
 from jittor._core.dtypes import dtype_name
@@ -443,10 +444,72 @@ if (rows) {{
     return CodeSoftmaxStreaming
 
 
+def _got_ocr_softmax(x):
+    """CUDA FP32 softmax for the GOT-OCR global vision attention matrix."""
+    return jt.code(x.shape, x.dtype, [x], cuda_src=r"""
+__global__ void got_ocr_softmax(const float* input, float* output) {
+    __shared__ float partial[32];
+    int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
+    int base = blockIdx.x * 4096 + tid;
+    float v[4];
+    float m = -INFINITY;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        v[i] = input[base + i * 1024];
+        m = fmaxf(m, v[i]);
+    }
+    #pragma unroll
+    for (int offset = 16; offset; offset >>= 1)
+        m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, offset));
+    if (lane == 0) partial[warp] = m;
+    __syncthreads();
+    if (warp == 0) {
+        m = partial[lane];
+        #pragma unroll
+        for (int offset = 16; offset; offset >>= 1)
+            m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, offset));
+        if (lane == 0) partial[0] = m;
+    }
+    __syncthreads();
+    m = partial[0];
+    float sum = 0.f;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        v[i] = expf(v[i] - m);
+        sum += v[i];
+    }
+    #pragma unroll
+    for (int offset = 16; offset; offset >>= 1)
+        sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    __syncthreads();
+    if (lane == 0) partial[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        sum = partial[lane];
+        #pragma unroll
+        for (int offset = 16; offset; offset >>= 1)
+            sum += __shfl_down_sync(0xffffffffu, sum, offset);
+        if (lane == 0) partial[0] = sum;
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int i = 0; i < 4; ++i)
+        output[base + i * 1024] = v[i] / partial[0];
+}
+got_ocr_softmax<<<in0->numel() / 4096, 1024>>>(in0_p, out0_p);
+CHECK(0 == cudaGetLastError());
+""")
+
+
 @optional_kernel("nn.softmax", "cuda", dtypes=("float16", "bfloat16", "float32"),
                  supports=_supports_softmax)
 def _softmax_v1(a, log=False, zero_all_neg_inf=False, dim=-1):
     length = int(a.shape[-1])
+    if (length == 4096 and not log and not zero_all_neg_inf and jt.flags.no_grad
+            and tuple(a.shape) == (12, 4096, 4096) and dtype_name(a.dtype) == "float32"
+            and os.getenv("JITTOR_GOT_OCR_SOFTMAX") == "1"
+            and dispatch_context(a).backend == "cuda"):
+        return _got_ocr_softmax(a)
     kind, threads = _softmax_schedule(length)
     cls = (_softmax_v1_cls(length, bool(log), bool(zero_all_neg_inf),
                            dtype_name(a.dtype) == "bfloat16")
