@@ -172,3 +172,26 @@ def test_finite_and_nonfinite_scale_semantics_keep_signed_zero():
     np.testing.assert_array_equal(np.isneginf(actual),np.isneginf(expected))
     finite=np.isfinite(expected)
     np.testing.assert_array_equal(actual[finite].view(np.uint32),expected[finite].view(np.uint32))
+
+
+def test_cudnn_attention_probe_preserves_dropout_stream():
+    from jittor.backends.cuda.kernels.nn import cudnn_attention_cuda as attention
+
+    if attention._library() is None:
+        pytest.skip("requires cuDNN frontend")
+    attention._supported_shapes.clear()
+    torch.cuda.manual_seed(42)
+    x = torch.ones((2, 63, 896), device="cuda", dtype=torch.float32)
+
+    def draw():
+        return values(torch.nn.functional.dropout(x, p=.05, training=True))
+
+    before = torch.cuda.get_rng_state()
+    expected = draw()
+    after = torch.cuda.get_rng_state()
+    torch.cuda.set_rng_state(before)
+    attention._warn_if_unusable()
+    assert attention._supported_shapes
+    np.testing.assert_array_equal(values(torch.cuda.get_rng_state()), values(before))
+    np.testing.assert_array_equal(draw(), expected)
+    np.testing.assert_array_equal(values(torch.cuda.get_rng_state()), values(after))
