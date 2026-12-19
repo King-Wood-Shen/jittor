@@ -60,6 +60,13 @@ class NativeOperation:
         import jittor
         context = get_install_context(jittor)
         implementation = context.state["native_torch_operations"][self._operation_key]
+        if self._operation_key == "split":
+            # Match torch.split(input, split_size_or_sections, dim) at the frontend.
+            for public, native in (("input", "d"), ("split_size_or_sections", "split_size")):
+                if public in kwargs:
+                    if native in kwargs:
+                        raise TypeError(f"split() got multiple values for argument '{public}'")
+                    kwargs[native] = kwargs.pop(public)
         promoted_integer_sqrt = False
         # Torch promotes integer sqrt inputs to the default floating dtype.
         # Jittor's native unary inference promotes int64 to float64, which
