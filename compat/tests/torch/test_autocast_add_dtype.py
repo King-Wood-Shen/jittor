@@ -21,3 +21,28 @@ def test_autocast_add_broadcast_dtype_and_grad(fast_dtype):
     result.sum().backward()
     assert x.grad.tolist() == [1., 1., 1.]
     assert offset.grad.item() == 3.
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires real CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_mixed_residual_preserves_fp32_values_and_gradients(dtype):
+    x = torch.tensor([[256.0625], [-256.0625]], device="cuda", requires_grad=True)
+    y = torch.tensor([0.5, -0.5], device="cuda", dtype=dtype, requires_grad=True)
+    scalar = torch.tensor(1.0, device="cuda", dtype=torch.float32)
+    with torch.autocast("cuda", dtype=dtype):
+        forward = x + y
+        reverse = y + x
+        diff = x - y
+        opposite = y - x
+        residual = forward + y
+        weak = y + scalar
+    for t in (forward, reverse, diff, opposite, residual):
+        assert t.is_cuda and t.dtype == torch.float32
+    assert forward.tolist() == reverse.tolist() == [[256.5625, 255.5625], [-255.5625, -256.5625]]
+    assert diff.tolist() == [[255.5625, 256.5625], [-256.5625, -255.5625]]
+    assert opposite.tolist() == [[-255.5625, -256.5625], [256.5625, 255.5625]]
+    assert residual.tolist() == [[257.0625, 255.0625], [-255.0625, -257.0625]]
+    assert weak.dtype == dtype and weak.tolist() == [1.5, 0.5]
+    residual.sum().backward()
+    assert x.grad.dtype == torch.float32 and x.grad.tolist() == [[2.0], [2.0]]
+    assert y.grad.dtype == dtype and y.grad.tolist() == [4.0, 4.0]

@@ -1825,8 +1825,13 @@ def _autocast_fp32_pair(left, right):
     if not _amp_context.torch_autocast_active() or not isinstance(right, _NativeVar):
         return False
     native_api = get_install_context(_owner.jt).state["tensor_native_api"]
-    return (_own_dtype_name(left, native_api) == "float32"
-            and _own_dtype_name(right, native_api) == "float32")
+    # A final FP32 cast cannot recover the low bits if native AMP
+    # already rounded a mixed residual sum. Leave promotion (including
+    # zero-dimensional operands) to the existing Torch dispatch below.
+    lhs = _own_dtype_name(left, native_api)
+    rhs = _own_dtype_name(right, native_api)
+    return ((lhs == "float32" and rhs in ("float32", "float16", "bfloat16"))
+            or (rhs == "float32" and lhs in ("float16", "bfloat16")))
 
 
 def _tensor_add(self, other):
