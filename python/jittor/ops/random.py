@@ -65,9 +65,12 @@ def linspace(start, end, steps):
             # cancellation when generating the vision interpolation grid.
             first, last = np.float32(start), np.float32(end)
             step = float((last - first) / np.float32(steps - 1))
+            # Preserve the product until the final FP32 rounding, even
+            # when the CUDA compiler does not contract multiply and add.
+            idx = res.float64()
             return jt.where(res < steps // 2,
-                            res * step + float(first),
-                            float(last) - (steps - 1 - res) * step)
+                            idx * step + float(first),
+                            float(last) - (steps - 1 - idx) * step).float32()
         res = res*float((end-start)/(steps-1))+start
         # Pin the endpoint instead of trusting the accumulated rounding.
         res = jt.cat([res[:-1], jt.array([end], dtype=res.dtype)])
