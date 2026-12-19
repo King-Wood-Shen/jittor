@@ -44,7 +44,7 @@ class CudaWheelError(RuntimeError):
 # check in compile_extern), so a range is what belongs here.
 CUDA12_COMPONENTS = (
     ("cuda_runtime", "nvidia-cuda-runtime-cu12", "==12.2.140", "nvidia/cuda_runtime"),
-    ("cublas", "nvidia-cublas-cu12", "==12.2.5.6", "nvidia/cublas"),
+    ("cublas", "nvidia-cublas-cu12", "==12.4.5.8", "nvidia/cublas"),
     ("cuda_nvrtc", "nvidia-cuda-nvrtc-cu12", "==12.2.140", "nvidia/cuda_nvrtc"),
     # Accepted at runtime from 8.9.7, but jittor[cuda12] asks for >=9: the
     # fused attention's frontend (nvidia-cudnn-frontend 1.30) builds no graph
