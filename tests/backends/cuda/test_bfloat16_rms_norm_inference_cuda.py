@@ -164,8 +164,21 @@ def test_opt_in_fp16_inference_order(rows, hidden, monkeypatch):
         x = _tensor(jt, values, 'float16')
         w = _tensor(jt, gamma, 'float16')
         mean = _tensor(jt, _native_mean_reference(values), 'float32')
-        inv = jt.rsqrt(mean.reshape((rows, 1)) + 1e-6)
-        expected = (x.float32() * inv).float16() * w
+        # The standalone jt.rsqrt uses 1/sqrt. Use CUDA rsqrtf, as in the
+        # BF16 oracle, to isolate mean ordering from reciprocal rounding.
+        expected = jt.code(x.shape, 'float16', [x, w, mean], cuda_src=r'''
+            __global__ static void scale(
+                const in0_type* x, const in1_type* w, const float* mean,
+                out0_type* out, int n, int cols) {
+                int i = blockIdx.x * blockDim.x + threadIdx.x;
+                if (i >= n) return;
+                float inv = rsqrtf(mean[i / cols] + 1e-6f);
+                out0_type norm = out0_type(float(x[i]) * inv);
+                out[i] = out0_type(float(norm) * float(w[i % cols]));
+            }
+            scale<<<(in0->num+255)/256,256>>>(in0_p,in1_p,in2_p,out0_p,in0->num,in0_shape1);
+            CHECK(0 == cudaGetLastError());
+        ''')
         np.testing.assert_array_equal(_host(rms._rms_norm_cuda(x, w)), _host(expected))
         backing = _tensor(jt, np.repeat(values, 2, axis=1), 'float16')
         from jittor._runtime.dispatch import select_kernel
