@@ -61,7 +61,7 @@ def test_math_softmax_gradient_rounding_and_adjoint():
         for width in (16, 8, 4, 2, 1):
             row = row[:, :width] + row[:, width:]
         expected = (t.astype(np.float64) - p.astype(np.float64) * row).astype(np.float32)
-        x, y = [torch.tensor(a, device="cuda", requires_grad=True) for a in (p, g)]
+        x, y = [jt.array(a).start_grad() for a in (p, g)]
         result = try_dispatch("nn.math_softmax_backward", x, y)
         assert result is not None
         np.testing.assert_array_equal(result.numpy(), expected)
