@@ -95,7 +95,22 @@ def _empty_where_the_inputs_are(x, shape, dtype):
     jt = _jt()
     core = jt.core
     device_id = int(x.device_id)
-    if ((int(x.placement_backend) < 0 or core._current_tensor_placement() is not None)
+    backend = int(x.placement_backend)
+    requested = core._current_tensor_placement() if backend >= 0 else None
+    # Concat has no device argument. Its scratch destination must follow
+    # the input even inside a forward with a different factory placement.
+    if requested is not None and requested[0] != backend:
+        device = max(device_id, 0)
+        token = core._set_tensor_placement(backend, device)
+        try:
+            previous = core._set_construction_placement(backend, device)
+            try:
+                return jt.empty(shape, dtype=dtype)
+            finally:
+                core._restore_construction_placement(previous)
+        finally:
+            core._reset_tensor_placement(token)
+    if ((backend < 0 or requested is not None)
             and (device_id < 0 or device_id == int(jt.current_device()))):
         return jt.empty(shape, dtype=dtype)
     with _allocate_where_the_inputs_are(x):

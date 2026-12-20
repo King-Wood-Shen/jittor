@@ -60,3 +60,16 @@ def test_interpolate_tensor_grid_cuda():
                                         mode="bilinear", align_corners=False)
     assert tuple(y.shape) == (1, 1, 60, 72)
     np.testing.assert_allclose(y.cpu().numpy(), 1., atol=1e-6)
+
+
+def test_cpu_grid_stack_in_cuda_forward():
+    grid = [torch.arange(6, device="cpu") for _ in range(3)]
+    token = jt.core._set_tensor_placement(1, 0)
+    try:
+        expected = jt.core._current_tensor_placement()
+        positions = torch.stack(grid)
+        assert positions.device.type == "cpu"
+        assert jt.core._current_tensor_placement() == expected
+    finally:
+        jt.core._reset_tensor_placement(token)
+    np.testing.assert_array_equal(positions.numpy(), np.tile(np.arange(6), (3, 1)))
