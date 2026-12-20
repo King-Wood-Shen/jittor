@@ -203,6 +203,15 @@ def logsumexp(input, dim, keepdim=False):
     from . import (
         jt,
     )
+    from os import getenv
+    if (getenv("JITTOR_TORCH_LSE_CUDA_ROWS") == "1"
+            and isinstance(dim, int) and dim in (-1, 1)
+            and isinstance(input, jt.Var) and input.ndim == 2
+            and jt.flags.use_cuda):
+        from jittor.backends.cuda.kernels.math.logsumexp_rows import logsumexp_rows
+        result = logsumexp_rows(input)
+        if result is not None:
+            return result if keepdim else result.reshape((input.shape[0],))
     m = input.max(dim, keepdims=True)
     out = m + jt.log(jt.exp(input - m).sum(dim, keepdims=True))
     # Back to the input's dtype for the two half types. The shift-exp-sum-log
