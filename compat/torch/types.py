@@ -416,6 +416,7 @@ class Storage:
 
 def make_torch_types_module():
     module = cast(typing.Any, _python_types.ModuleType("torch.types"))
+    setattr(module, "_dtype", dtype)
     setattr(module, "Number", Number)
     setattr(module, "Device", Device)
     setattr(module, "FileLike", FileLike)
