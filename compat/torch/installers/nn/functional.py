@@ -180,6 +180,30 @@ def _cross_entropy(input, target, weight=None, size_average=None,
     # ATen's fp32 policy casts eligible tensors before dispatching the entire
     # operator with autocast excluded. Protect every CE branch, not just logits.
     with autocast("cuda", enabled=False), jt.flag_scope(amp_reg=0):
+        # Opt in to the composite CUDA path observed on torch 2.11:
+        # log_softmax rounds to the logits dtype before the FP32 NLL.
+        from os import getenv
+        if (getenv("JITTOR_TORCH_CE_LOW_LOG") == "1"
+                and _jittor_dtype_name(input.dtype) in ("float16", "bfloat16")
+                and input.ndim == 2 and isinstance(target, jt.Var)
+                and _var_device_type(target) == "cuda"
+                and _jittor_dtype_name(target.dtype) == "int64"
+                and target.ndim == 1 and target.shape[0] == input.shape[0]
+                and input.shape[1] > 0 and weight is None and not label_smoothing
+                and isinstance(ignore_index, int)):
+            from jittor.nn.functional.loss import _check_reduction
+            _check_reduction(reduction)
+            logp = _log_softmax(input, dim=-1).cast(input.dtype).float32()
+            keep = target != ignore_index
+            safe = jt.ternary(keep, target, jt.zeros_like(target))
+            nll = -logp.gather(1, safe.reshape((-1, 1))).reshape((-1,))
+            loss = jt.ternary(keep, nll, jt.zeros_like(nll))
+            if reduction == "none":
+                return loss
+            if reduction == "sum":
+                return loss.sum()
+            return loss.sum() / keep.float32().sum()
+
         def eligible(value):
             if (isinstance(value, jt.Var) and _var_device_type(value) == "cuda"
                     and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32")):

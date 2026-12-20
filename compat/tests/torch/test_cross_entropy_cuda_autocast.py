@@ -190,3 +190,34 @@ def test_cuda_ce_target_fma_keeps_mixed_second_derivatives(autocast_enabled):
                               (hs, (seed.astype(np.float64)*vp).sum(axis=1))):
         assert actual.dtype == torch.float32
         np.testing.assert_allclose(host(actual), reference, rtol=1.3e-6, atol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+@pytest.mark.parametrize("reduction", ("none", "sum", "mean"))
+def test_low_log_composite_cuda(monkeypatch, dtype, reduction):
+    monkeypatch.setenv("JITTOR_TORCH_CE_LOW_LOG", "1")
+    values = np.linspace(-3, 4, 35, dtype=np.float32).reshape(5, 7)
+    target = torch.tensor([0, 3, -100, 6, 1], device="cuda", dtype=torch.int64)
+    records = []
+    for mode in ("explicit", "function", "class"):
+        x = torch.tensor(values, device="cuda", dtype=dtype, requires_grad=True)
+        if mode == "explicit":
+            logp = torch.nn.functional.log_softmax(x, dim=-1).to(dtype).float()
+            rows = torch.tensor([0, 1, 3, 4], device="cuda", dtype=torch.int64)
+            y = torch.nn.functional.nll_loss(logp[rows], target[rows], reduction=reduction)
+        else:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                if mode == "class":
+                    y = torch.nn.CrossEntropyLoss(reduction=reduction)(x, target)
+                else:
+                    y = torch.nn.functional.cross_entropy(x, target, reduction=reduction)
+        grad, = torch.autograd.grad(y.sum(), x)
+        assert y.dtype == torch.float32 and grad.dtype == dtype
+        result = host(y)
+        if reduction == "none" and mode != "explicit":
+            assert result[2] == 0
+            result = np.delete(result, 2)
+        records.append((result, host(grad)))
+    for actual in records[1:]:
+        for got, expected in zip(actual, records[0]):
+            np.testing.assert_array_equal(got, expected)
