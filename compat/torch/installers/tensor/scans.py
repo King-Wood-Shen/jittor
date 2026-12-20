@@ -1,5 +1,25 @@
 """Torch tensor scans ownership."""
+from contextvars import ContextVar
+
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+
+_ovisocr2_scan = ContextVar("ovisocr2_scan", default=False)
+
+
+def _prefix64(x):
+    """Sklansky scan over two consecutive groups of 32 decay factors."""
+    import torch
+    parts = []
+    for half in x.chunk(2, dim=-1):
+        if parts:
+            half = torch.cat((half[..., :1] + parts[0][..., -1:], half[..., 1:]), dim=-1)
+        for width in (1, 2, 4, 8, 16):
+            pairs = half.reshape(-1, width * 2)
+            right = pairs[:, width:] + pairs[:, width - 1:width]
+            half = torch.cat((pairs[:, :width], right), dim=1).reshape(tuple(x.shape[:-1]) + (32,))
+        parts.append(half)
+    return torch.cat(parts, dim=-1)
+
 
 def _assign_out(out, value):
     """Assign through the native view owner, including retained output views."""
@@ -29,6 +49,12 @@ def cumsum(input, dim=-1, dtype=None, out=None, axis=None, **kwargs):
     """Return a cumulative sum along ``dim`` with Torch's dtype promotion."""
     from importlib import import_module as _import_module
     _owner = _import_module(__package__)
+    if (_ovisocr2_scan.get() and axis is None and dim in (-1, 3)
+            and out is None and dtype is None and input.ndim == 4
+            and input.shape[-1] == 64 and input.shape[1] == 16
+            and 128 < input.numel() // 64 <= 512
+            and _jittor_dtype_name(input.dtype) == "float32"):
+        return _prefix64(input)
     return _owner._cumulative(
         _owner._NATIVE_CUMSUM, input, dim if axis is None else axis, dtype, out)
 
@@ -41,3 +67,23 @@ def cumprod(input, dim=-1, dtype=None, out=None, axis=None, **kwargs):
         raise RuntimeError("torch.cumprod has no native Jittor owner here")
     return _owner._cumulative(
         _owner._NATIVE_CUMPROD, input, dim if axis is None else axis, dtype, out)
+
+
+def _delta_row_sum(x):
+    """Sum a triangular update along rows with four independent accumulators."""
+    import jittor as jt
+    shape = tuple(x.shape)
+    return jt.code(shape[:-2] + shape[-1:], x.dtype, [x.contiguous()], cuda_src=r"""
+__global__ void delta_row_sum(const float *p, float *out, int n, int width) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int offset = (i / width) * width * width + i % width;
+    float sums[4] = {};
+    for (int row = 0; row < width; ++row)
+        sums[row & 3] = __fadd_rn(sums[row & 3], p[offset + row * width]);
+    out[i] = __fadd_rn(__fadd_rn(__fadd_rn(sums[0], sums[1]), sums[2]), sums[3]);
+}
+int n = out0->numel();
+delta_row_sum<<<(n + 255) / 256, 256>>>(in0_p, out0_p, n, in0->shape[4]);
+CHECK(0 == cudaGetLastError());
+""")

@@ -2,6 +2,7 @@
 from ...context import get_install_context
 from . import jt, np, dtype, _jittor_dtype_name, _dtype_to_str, _diff, _trapz, nn
 from .method_api import _ip
+from .scans import _ovisocr2_scan, _delta_row_sum
 
 
 def _torch_view_base(self):
@@ -211,6 +212,10 @@ def _looks_like_dtype(x):
 
 
 def _torch_var_sum(self, *a, **k):
+    if (_ovisocr2_scan.get() and a == (-2,) and not k and self.ndim == 5
+            and self.shape[1] == 16 and 0 < self.shape[3] == self.shape[4] < 64
+            and _jittor_dtype_name(self.dtype) == "float32"):
+        return _delta_row_sum(self)
     _context = get_install_context(jt)
     _native = _context.state["tensor_shape_api"]
     _orig_var_sum = _native['_orig_var_sum']
