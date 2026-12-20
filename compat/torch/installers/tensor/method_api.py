@@ -1432,6 +1432,24 @@ def _tile(self, *dims):
     return self.repeat(*dims)
 
 
+def _squeeze_inplace(self, dim=None):
+    if self.requires_grad and not _owner.jt.flags.no_grad:
+        if self.is_leaf:
+            raise RuntimeError("a leaf Variable that requires grad is being used in an in-place operation.")
+        if self._view_base_is_trainable_leaf():
+            raise RuntimeError("a view of a leaf Variable that requires grad is being used in an in-place operation.")
+    result = _squeeze(self, dim)
+    if result.ndim == self.ndim:
+        return self
+    if self._view_base_id() >= 0:
+        self._reshape_view_metadata(list(result.shape))
+    else:
+        self.assign(result)
+    if result.ndim == 0:
+        self._torch_0d = True
+    return self
+
+
 def _squeeze(self, dim=None):
     _context = get_install_context(_owner.jt)
     _native = _context.state["tensor_native_api"]

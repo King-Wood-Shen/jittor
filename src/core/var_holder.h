@@ -886,6 +886,9 @@ struct VarHolder {
     // @pyjt(_set_storage_view_of)
     // @attrs(return_self)
     VarHolder* set_storage_view_of(VarHolder* base, bool expand);
+    // @pyjt(_reshape_view_metadata)
+    // @attrs(return_self)
+    VarHolder* reshape_view_metadata(NanoVector shape);
     // @pyjt(_set_dtype_view_of)
     // @attrs(return_self)
     VarHolder* set_dtype_view_of(VarHolder* base);

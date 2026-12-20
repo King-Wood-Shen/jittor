@@ -942,6 +942,18 @@ VarHolder* VarHolder::set_storage_view_of(VarHolder* base, bool expand) {
     return this;
 }
 
+VarHolder* VarHolder::reshape_view_metadata(NanoVector shape) {
+    USER_CHECK(is_view()) << "Expected a live view";
+    // Assigning to a view writes through to its base and reconstructs the
+    // *old* shape. A metadata change instead extends this holder's replay
+    // path. Siblings and the base retain their own ranks.
+    auto result = make_storage_reshape(var, NanoVector(shape));
+    view->steps.emplace_back(VarViewStep::Reshape, move(shape));
+    record_inplace_write();
+    rebind_view_result(move(result), true);
+    return this;
+}
+
 VarHolder* VarHolder::set_dtype_view_of(VarHolder* base) {
     USER_CHECK(base && shares_physical_storage(var, base->var))
         << "dtype view requires shared physical storage";
