@@ -457,3 +457,47 @@ def _softmax_v1(a, log=False, zero_all_neg_inf=False, dim=-1):
 
 def softmax_v1(a, log=False, zero_all_neg_inf=False):
     return _softmax_v1(a, log=log, zero_all_neg_inf=zero_all_neg_inf)
+
+
+class _MathSoftmaxBackward(jt.Function):
+    """Compute a rounded probability product followed by one fused subtraction."""
+
+    def execute(self, p, g):
+        self.saved = p, g
+        return jt.code(p.shape, p.dtype, [p, g], cuda_src=r"""
+__global__ void math_softmax_grad(const float* p, const float* g, float* dx,
+                                  int64_t rows, int width) {
+    int lane = threadIdx.x % 32;
+    int64_t row = int64_t(blockIdx.x) * 4 + threadIdx.x / 32;
+    if (row >= rows) return;
+    int64_t base = row * width;
+    float sum = 0.0f;
+    for (int j = lane; j < width; j += 32)
+        sum += __fmul_rn(p[base+j], g[base+j]);
+    for (int step = 16; step > 0; step >>= 1)
+        sum += __shfl_xor_sync(0xffffffff, sum, step);
+    for (int j = lane; j < width; j += 32) {
+        float value = p[base+j];
+        dx[base+j] = __fmaf_rn(-value, sum, __fmul_rn(value, g[base+j]));
+    }
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    math_softmax_grad<<<(rows+3)/4, 128>>>(in0_p, in1_p, out0_p, rows, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
+
+    def grad(self, upstream):
+        p, g = self.saved
+        centered = upstream - (upstream * p).sum([-1], keepdims=True)
+        return (centered * g - upstream * (p * g).sum([-1], keepdims=True),
+                centered * p)
+
+
+@optional_kernel("nn.math_softmax_backward", "cuda", dtypes=("float32",))
+def _math_softmax_backward(p, g):
+    if p.shape != g.shape or not p.ndim or not 32 <= p.shape[-1] <= 1024:
+        return None
+    return _MathSoftmaxBackward.apply(p, g)

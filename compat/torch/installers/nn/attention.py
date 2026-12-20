@@ -368,7 +368,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
                                  scale=None, enable_gqa=False, **kw):
     del kw
     if _bf16_math_requested(query, key, value, attn_mask, dropout_p, scale, enable_gqa):
-        from jittor.nn.functional.attention import _MemoryEfficientAttention, _opmath_scope
+        from jittor.nn.functional.attention import _ExplicitMathAttention, _opmath_scope
         # Match Torch math SDPA's split scaling in FP32. Selecting this
         # path before the cached route also excludes fused FP32 kernels.
         factor = 1.0 / _math.sqrt(query.shape[-1]) if scale is None else scale
@@ -377,7 +377,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
         with _opmath_scope(query):
             q = query.float32() * (-root if factor < 0 else root)
             k = key.float32() * root
-            out = _MemoryEfficientAttention.apply(
+            out = _ExplicitMathAttention.apply(
                 q, k, value.float32(), attn_mask, bool(is_causal), 1.0)
             return _compatibility_owner(jt).as_tensor(out.cast(query.dtype))
     if causal_mask_rewrite(query, key, attn_mask, is_causal):

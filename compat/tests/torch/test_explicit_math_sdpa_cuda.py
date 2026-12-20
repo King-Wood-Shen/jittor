@@ -48,3 +48,23 @@ def test_bf16_math_attention():
         for n, flag in saved.items():
             getattr(backend, "enable_" + n + "_sdp")(flag)
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_math_softmax_gradient_rounding_and_adjoint():
+    from jittor._runtime.dispatch import try_dispatch
+    with jt.flag_scope(use_cuda=1):
+        p = np.full((2, 32), 1.0 / 32, dtype=np.float32)
+        p[0, :2] = [0.027, 0.0355]
+        g = np.linspace(-1, 2, 64, dtype=np.float32).reshape(2, 32)
+        t = p * g
+        row = t
+        for width in (16, 8, 4, 2, 1):
+            row = row[:, :width] + row[:, width:]
+        expected = (t.astype(np.float64) - p.astype(np.float64) * row).astype(np.float32)
+        x, y = [torch.tensor(a, device="cuda", requires_grad=True) for a in (p, g)]
+        result = try_dispatch("nn.math_softmax_backward", x, y)
+        assert result is not None
+        np.testing.assert_array_equal(result.numpy(), expected)
+        dx, dy = jt.grad(result.sum(), [x, y])
+        np.testing.assert_allclose(dx.numpy(), -np.broadcast_to(row, p.shape), atol=2e-6)
+        np.testing.assert_allclose(dy.numpy(), np.zeros_like(g), atol=2e-6)
