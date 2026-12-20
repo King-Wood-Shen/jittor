@@ -5,10 +5,13 @@ from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 import jittor as jt
 
 
-def _input_projection(x, weight, bias):
+def _input_projection(x, weight, bias, *, packed=None):
     if jt.flags.use_cuda and jt.flags.no_grad and bias is not None and x.ndim == 3:
         from jittor.backends.cuda.kernels.cublas.strided_projection_cuda import strided_projection_cuda
-        result = strided_projection_cuda(x, weight, bias)
+        # Slicing a packed parameter under no_grad can hide its original
+        # requires_grad flag. Torch uses that flag when folding the batch.
+        source = packed if packed is not None else weight
+        result = strided_projection_cuda(x, weight, bias, fold=source.requires_grad)
         if result is not None:
             return result
     return jt.nn.linear(x, weight, bias)
@@ -158,8 +161,8 @@ def multi_head_attention_forward(
             bias_key = in_proj_bias[embed_dim : 2 * embed_dim]
             bias_value = in_proj_bias[2 * embed_dim :]
         q = jt.nn.linear(query, in_proj_weight[:embed_dim], bias_q)
-        k = _input_projection(key, in_proj_weight[embed_dim : 2 * embed_dim], bias_key)
-        v = _input_projection(value, in_proj_weight[2 * embed_dim :], bias_value)
+        k = _input_projection(key, in_proj_weight[embed_dim : 2 * embed_dim], bias_key, packed=in_proj_weight)
+        v = _input_projection(value, in_proj_weight[2 * embed_dim :], bias_value, packed=in_proj_weight)
 
     if (bias_k is None) != (bias_v is None):
         raise AssertionError("bias_k and bias_v must be provided together")

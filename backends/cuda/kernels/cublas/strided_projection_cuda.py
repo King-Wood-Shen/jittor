@@ -5,7 +5,7 @@ from jittor._core.dtypes import dtype_name
 from .lt_linear_cuda import _CUDA_BUILD, _HEADER, _on_the_device
 
 
-def strided_projection_cuda(x, weight, bias):
+def strided_projection_cuda(x, weight, bias, *, fold):
     """Return None unless x is a transposed batch-first inference input."""
     if not (_CUDA_BUILD and jt.flags.use_cuda and jt.flags.no_grad
             and bias is not None and x.ndim == 3 and weight.ndim == 2
@@ -20,6 +20,13 @@ def strided_projection_cuda(x, weight, bias):
             or not _on_the_device(x, weight, bias)
             or any(dtype_name(t.dtype) != "bfloat16" for t in (x, weight, bias))):
         return None
+
+    if fold:
+        # For a trainable weight, matmul folds all input rows into one
+        # matrix even during inference. Bias follows BF16 rounding.
+        rows = x.contiguous().reshape(length * batch, width)
+        product = jt.nn.linear(rows, weight, None)
+        return product.reshape(length, batch, out) + bias
 
     # Flattening length and batch changes cuBLAS's reduction order. Keep
     # one matrix per sequence position and broadcast the weight by stride 0.
