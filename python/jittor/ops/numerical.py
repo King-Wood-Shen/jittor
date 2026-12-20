@@ -355,6 +355,10 @@ def sinc(x):
     than left to evaluate 0/0: both the value and the gradient there are the
     limit, which is what the mathematical definition and ``torch.sinc`` use.
     """
+    # Keep pi*x and the quotient in opmath precision until the final cast.
+    dtype = _jittor_dtype_name(x.dtype)
+    if dtype in ("float16", "bfloat16"):
+        return sinc(x.float()).cast(dtype)
     angle = x * np.pi
     nonzero = angle != 0
     return nonzero.ternary(angle.sin() / nonzero.ternary(angle, 1.0), 1.0)
