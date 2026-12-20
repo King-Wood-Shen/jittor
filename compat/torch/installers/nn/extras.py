@@ -58,6 +58,7 @@ from .extra_api import (
     conv2d_init,
     conv3d_init,
     layer_norm_init,
+    multihead_attention_init,
     pad_sequence,
     remove_weight_norm,
     spectral_norm,
@@ -518,6 +519,12 @@ def _install_nn_extras(nn, registry=None):
         conv3d_cls.__init__ = conv3d_init
         conv3d_cls._torch_dtype_patched = True
 
+    mha_cls = getattr(nn, "MultiheadAttention", None)
+    if mha_cls is not None and not getattr(mha_cls, "_torch_dtype_patched", False):
+        native_multihead_attention_init = mha_cls.__init__
+        mha_cls.__init__ = multihead_attention_init
+        mha_cls._torch_dtype_patched = True
+
     layer_norm_cls = getattr(nn, "LayerNorm", None)
     if (layer_norm_cls is not None and
             not getattr(layer_norm_cls, "_torch_dtype_patched", False)):
@@ -543,6 +550,7 @@ def _install_nn_extras(nn, registry=None):
         "native_conv1d_init": locals().get("native_conv1d_init"),
         "native_conv2d_init": locals().get("native_conv2d_init"),
         "native_conv3d_init": locals().get("native_conv3d_init"),
+        "native_multihead_attention_init": locals().get("native_multihead_attention_init"),
         "native_layer_norm_init": locals().get("native_layer_norm_init"),
         "native_embedding_init": locals().get("native_embedding_init"),
     })

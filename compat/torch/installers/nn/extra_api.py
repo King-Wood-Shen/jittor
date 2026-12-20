@@ -832,6 +832,24 @@ def conv2d_init(self, *args, device=None, dtype=None, **kwargs):
     self.to(device=device, dtype=target_dtype)
 
 
+def multihead_attention_init(self, embed_dim, num_heads, dropout=0.0, bias=True,
+                             add_bias_kv=False, add_zero_attn=False, kdim=None,
+                             vdim=None, batch_first=False, device=None, dtype=None,
+                             self_attention=False, encoder_decoder_attention=False):
+    """Resolve the Torch default before allocating the projection parameters."""
+    from jittor.nn.modules.attention import _legacy_positional_dtype
+
+    context = get_install_context(jt)
+    native_init = context.state["nn_extra_native"]["native_multihead_attention_init"]
+    dtype = _legacy_positional_dtype(device, dtype)
+    if dtype is None:
+        dtype = context.target_namespace.get_default_dtype()
+    native_init(self, embed_dim, num_heads, dropout, bias, add_bias_kv, add_zero_attn,
+                kdim, vdim, batch_first, device=device, dtype=dtype,
+                self_attention=self_attention,
+                encoder_decoder_attention=encoder_decoder_attention)
+
+
 def layer_norm_init(self, normalized_shape, eps=1e-5,
                     elementwise_affine=True, bias=True, device=None, dtype=None):
     """Construct affine parameters with Torch's explicit or default dtype."""

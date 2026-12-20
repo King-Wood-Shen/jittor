@@ -2448,6 +2448,24 @@ assert after == before + 1, (before, after)
 
 
 class TestMultiheadAttention(Base):
+    def test_mha_default_and_explicit_projection_dtypes(self):
+        original = torch.get_default_dtype()
+        try:
+            for default, explicit in ((torch.bfloat16, None),
+                                      (torch.bfloat16, torch.float32),
+                                      (torch.float32, torch.bfloat16),
+                                      (torch.float32, None)):
+                torch.set_default_dtype(default)
+                expected = default if explicit is None else explicit
+                for options in ({}, dict(kdim=8, vdim=4, add_bias_kv=True)):
+                    layer = nn.MultiheadAttention(16, 2, dtype=explicit, **options)
+                    params = list(layer.named_parameters())
+                    self.assertEqual(len(params), 8 if options else 4)
+                    for name, param in params:
+                        self.assertEqual(param.dtype, expected, name)
+        finally:
+            torch.set_default_dtype(original)
+
     def test_mha_shapes_and_self_consistency(self):
         rng = np.random.RandomState(1)
         E, H, L, B = 16, 4, 6, 2
