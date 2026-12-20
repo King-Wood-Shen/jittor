@@ -5,6 +5,15 @@ from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 import jittor as jt
 
 
+def _input_projection(x, weight, bias):
+    if jt.flags.use_cuda and jt.flags.no_grad and bias is not None and x.ndim == 3:
+        from jittor.backends.cuda.kernels.cublas.strided_projection_cuda import strided_projection_cuda
+        result = strided_projection_cuda(x, weight, bias)
+        if result is not None:
+            return result
+    return jt.nn.linear(x, weight, bias)
+
+
 def _append_mask_column(mask):
     if mask is None:
         return None
@@ -129,8 +138,8 @@ def multi_head_attention_forward(
             bias_key = in_proj_bias[embed_dim : 2 * embed_dim]
             bias_value = in_proj_bias[2 * embed_dim :]
         q = jt.nn.linear(query, q_proj_weight, bias_q)
-        k = jt.nn.linear(key, k_proj_weight, bias_key)
-        v = jt.nn.linear(value, v_proj_weight, bias_value)
+        k = _input_projection(key, k_proj_weight, bias_key)
+        v = _input_projection(value, v_proj_weight, bias_value)
     else:
         if in_proj_weight is None:
             raise AssertionError("in_proj_weight is required")
@@ -149,8 +158,8 @@ def multi_head_attention_forward(
             bias_key = in_proj_bias[embed_dim : 2 * embed_dim]
             bias_value = in_proj_bias[2 * embed_dim :]
         q = jt.nn.linear(query, in_proj_weight[:embed_dim], bias_q)
-        k = jt.nn.linear(key, in_proj_weight[embed_dim : 2 * embed_dim], bias_key)
-        v = jt.nn.linear(value, in_proj_weight[2 * embed_dim :], bias_value)
+        k = _input_projection(key, in_proj_weight[embed_dim : 2 * embed_dim], bias_key)
+        v = _input_projection(value, in_proj_weight[2 * embed_dim :], bias_value)
 
     if (bias_k is None) != (bias_v is None):
         raise AssertionError("bias_k and bias_v must be provided together")
