@@ -43,3 +43,20 @@ def test_as_tensor_preserves_native_cuda_runtime_placement():
         assert isinstance(imported, torch.Tensor)
         assert imported.device.type == copied.device.type == "cuda"
         np.testing.assert_array_equal(imported.cpu().numpy(), np.arange(12).reshape(3, 4))
+
+
+def test_check_with_lazy_bool():
+    torch._check_with(ValueError, True, lambda: pytest.fail("eager message"))
+    with pytest.raises(ValueError, match="grid"):
+        torch._check_with(ValueError, False, lambda: "grid")
+    with pytest.raises(TypeError):
+        torch._check_with(ValueError, 1)
+
+
+def test_interpolate_tensor_grid_cuda():
+    x = torch.ones((1, 1, 2, 2), device="cuda")
+    grid = torch.tensor([60, 72], device="cuda")
+    y = torch.nn.functional.interpolate(x, size=(grid[0], grid[1]),
+                                        mode="bilinear", align_corners=False)
+    assert tuple(y.shape) == (1, 1, 60, 72)
+    np.testing.assert_allclose(y.cpu().numpy(), 1., atol=1e-6)

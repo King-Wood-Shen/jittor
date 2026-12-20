@@ -921,7 +921,13 @@ def _check_tensor_all_with(error_type, cond, message=None):
         raise TypeError(f"cond must be a tensor, but got {type(cond)}")
     if _jittor_dtype_name(cond.dtype) != "bool":
         raise TypeError(f"cond tensor must have dtype torch.bool, but got {cond.dtype}")
-    if bool(cond.all().item()):
+    return _check_with(error_type, bool(cond.all().item()), message)
+
+
+def _check_with(error_type, cond, message=None):
+    if not isinstance(cond, bool):
+        raise TypeError(f"cond must be a bool, but got {type(cond)}")
+    if cond:
         return
     if not issubclass(error_type, Exception) or issubclass(error_type, Warning):
         raise AssertionError(
@@ -1039,6 +1045,7 @@ def install(ctx):
     # may be a zero-arg callable that torch invokes lazily only on failure. The
     # condition is usually a python bool but can be a bool tensor (_check_tensor_all).
     g._check = _check
+    g._check_with = _check_with
     g._check_is_size = _check_is_size
     g._check_index = _check_index
     g._check_value = _check_value

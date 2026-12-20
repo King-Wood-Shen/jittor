@@ -6,6 +6,7 @@ from ...types import _dtype_to_str
 from ...frontend import tensor_frontend
 from functools import update_wrapper
 from inspect import signature
+from operator import index
 
 def _pixel_shuffle(input, upscale_factor):
     r = upscale_factor
@@ -162,6 +163,12 @@ def _interpolate(input=None, size=None, scale_factor=None,
     if input is None:
         input = _kw.pop("X")
     ac = False if align_corners is None else align_corners
+    # Native resize needs integer dimensions even when a processor
+    # supplies the grid as scalar tensors.
+    if isinstance(size, (list, tuple)):
+        size = tuple(index(d.item()) if isinstance(d, jt.Var) else d for d in size)
+    elif isinstance(size, jt.Var):
+        size = index(size.item())
     return _jt_interpolate(input, size=size,
                            scale_factor=scale_factor, mode=mode,
                            align_corners=ac, antialias=antialias)
