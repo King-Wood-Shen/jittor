@@ -84,8 +84,8 @@ _CANDIDATES = 8
 #: larger hole in that pool between calls.
 _WORKSPACE = 8 << 20
 
-# Native BF16 bias inference keeps the first heuristic within its 1 MiB cap.
-_BF16_BIAS_WORKSPACE = 1 << 20
+# Native half-precision bias inference uses the first heuristic within 1 MiB.
+_NATIVE_BIAS_WORKSPACE = 1 << 20
 
 #: `dsize_` as `src/type/nano_string.h` defines it: 2**code is the byte width.
 _DSIZE = {"float16": 1, "bfloat16": 1, "float32": 2, "float64": 3}
@@ -319,11 +319,14 @@ def _supports(x, weight, bias, *args, allow_grad=False, **kwargs):
 
 
 @functools.lru_cache(maxsize=256)
-def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
+def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False,
+            *, strict_fp16_bias=False):
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
     ct, kt = _LT_TYPES[dtype]
+    native_bias = has_bias and (dtype == "bfloat16" or
+                                (dtype == "float16" and strict_fp16_bias and rows > 1))
     if weight_adjoint_layout and (dtype != "bfloat16" or has_bias):
         raise ValueError("natural weight-adjoint layout requires a two-input BF16 product")
     # The weight adjoint consumes ORIGINAL dense X/G, rather than copied
@@ -411,7 +414,7 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
         cublasLtMatrixLayoutCreate(&lc, {ct}, cout, rows, cout);
     }}
 
-    const bool native_bias = {"true" if dtype == "bfloat16" and has_bias else "false"}
+    const bool native_bias = {"true" if native_bias else "false"}
         && reduction_policy == jittor::BF16_ALLOW_REDUCED;
     static JtLtChoice choices[9];
     static uint32_t previous_alignments[9][4] = {{}};
@@ -430,7 +433,7 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
     if (!choice.ready || alignment_changed) {{
         choice.ready = false;
         choice.usable = false;
-        size_t limit = native_bias ? {_BF16_BIAS_WORKSPACE} : {_WORKSPACE};
+        size_t limit = native_bias ? {_NATIVE_BIAS_WORKSPACE} : {_WORKSPACE};
         JtLtWorkspace probe(limit);
         void* ws = probe.ptr;
         size_t wsize = ws ? limit : 0;
@@ -459,7 +462,7 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
             native_bias ? 1 : {_CANDIDATES}, cand, &found);
         if (native_bias) {{
             // Match Native's preference and first-candidate selection.
-            // Sorting this candidate set changed the rounded BF16 dot product.
+            // Sorting this candidate set changes the rounded half-precision dot product.
             checkCudaErrors(heuristic_status);
             if (found > 0 && cand[0].state == CUBLAS_STATUS_SUCCESS
                     && cand[0].workspaceSize <= wsize) {{
@@ -1120,6 +1123,11 @@ def _lt_linear_forward(x, weight, bias):
     # second-guesses the dtype. Under an autocast scope that is float16 for all
     # three; with no scope it is float32 and the casts are no-ops.
     dtype = compute_dtype_name(x, weight)
+    # Keep the heuristic policy in the generated-source cache key. A larger
+    # workspace can change split-K and round the same FP16 product differently.
+    strict_fp16_bias = (dtype == "float16" and rows > 1 and jt.flags.no_grad
+                        and not jt.flags.amp_reg and jt.flags.cuda_kernel_math == "strict"
+                        and all(_jittor_dtype_name(v.dtype) == dtype for v in (x, weight, bias)))
     if _jittor_dtype_name(x.dtype) != dtype:
         x = x.cast(dtype)
     if _jittor_dtype_name(weight.dtype) != dtype:
@@ -1127,7 +1135,8 @@ def _lt_linear_forward(x, weight, bias):
     if _jittor_dtype_name(bias.dtype) != dtype:
         bias = bias.cast(dtype)
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
-                   cuda_header=_HEADER, cuda_src=_source(rows, cin, cout, dtype))
+                   cuda_header=_HEADER, cuda_src=_source(
+                       rows, cin, cout, dtype, strict_fp16_bias=strict_fp16_bias))
 
 
 __all__ = ["lt_linear_cuda", "lt_linear_biasless_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
