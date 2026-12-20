@@ -69,6 +69,9 @@ def test_cpu_grid_stack_in_cuda_forward():
         expected = jt.core._current_tensor_placement()
         positions = torch.stack(grid)
         assert positions.device.type == "cpu"
+        joined = torch.cat([positions, positions], dim=1)
+        assert joined.device.type == "cpu"
+        np.testing.assert_array_equal(joined.numpy(), np.tile(np.arange(6), (3, 2)))
         assert jt.core._current_tensor_placement() == expected
     finally:
         jt.core._reset_tensor_placement(token)

@@ -701,7 +701,15 @@ def _bind_fast_cat():
 
 def cat(tensors, dim=0, out=None, axis=None):
     if out is None and axis is None and type(dim) is int:
-        fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
+        # The fused binding allocates its output in the active scope.
+        # Let input-aware concat allocate when that would cross backends.
+        requested = jt.core._current_tensor_placement()
+        if (requested is not None and type(tensors) in (list, tuple) and tensors
+                and isinstance(tensors[0], jt.Var)
+                and int(tensors[0].placement_backend) not in (-1, requested[0])):
+            fast = NotImplemented
+        else:
+            fast = (_FAST_CAT or _bind_fast_cat())(tensors, dim)
         if fast is not NotImplemented:
             return _cat_grad_result(fast, tensors)
         # The native fast path above declines whenever a backend registers its
