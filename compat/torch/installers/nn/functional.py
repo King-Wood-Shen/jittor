@@ -86,6 +86,16 @@ def _linear(input, weight, bias=None):
     context = get_install_context(jt)
     native = context.state["nn_functional_native"]["_jt_linear"]
     with tensor_frontend(context.state["Var"], like=input, default_placement=False):
+        # For a strided 3-D input, Torch rounds the matrix product to
+        # BF16 before adding the bias. A fused epilogue rounds only once.
+        if (bias is not None and jt.flags.no_grad
+                and all(isinstance(v, jt.Var) for v in (input, weight, bias))
+                and input.ndim == 3 and weight.ndim == 2 and bias.ndim == 1
+                and bias.shape[0] == weight.shape[0]
+                and all(v.is_cuda and _jittor_dtype_name(v.dtype) == "bfloat16"
+                        for v in (input, weight, bias))
+                and not input.is_contiguous()):
+            return native(input, weight, None) + bias
         return native(input, weight, bias)
 
 
