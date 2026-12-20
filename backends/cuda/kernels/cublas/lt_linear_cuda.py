@@ -1003,7 +1003,7 @@ class _FullReductionBf16BiaslessLinear(jt.Function):
 
 
 class _FullReductionBf16ClassicLinear(_FullReductionBf16BiaslessLinear):
-    """Small Linear: original classic forward/dX, strict weight adjoint only."""
+    """Classic forward and input adjoint with the strict Lt weight adjoint."""
 
     def execute(self, x, weight):
         self.precision_snapshot = jt.core._get_float32_precision()
@@ -1090,8 +1090,14 @@ def lt_linear_biasless_cuda(x, weight):
         x = x.bfloat16()
     if _jittor_dtype_name(weight.dtype) != "bfloat16":
         weight = weight.bfloat16()
-    if small_weight_adjoint:
-        return _FullReductionBf16ClassicLinear.apply(x, weight)
+    # Only eligible full-reduction BF16 operands reach here. In particular,
+    # classic GEMM cannot implement the separate no-split-K policy.
+    preference = getattr(type(x), "_frontend_blas_preference", None)
+    if small_weight_adjoint or (preference is not None and preference() == "cublas"):
+        if _output_requires_grad(x, weight):
+            return _FullReductionBf16ClassicLinear.apply(x, weight)
+        with jt.flag_scope(amp_reg=0):
+            return get_library_ops("cublas").cublas_matmul(x, weight, False, True, False)
     if _output_requires_grad(x, weight):
         return _FullReductionBf16BiaslessLinear.apply(x, weight)
     return _lt_linear_biasless_forward(x, weight)

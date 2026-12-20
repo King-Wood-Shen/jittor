@@ -403,8 +403,10 @@ def _install_cuda(g, registry=None):
     cuda_backend.cudnn_sdp_enabled = getattr(cuda_backend, "cudnn_sdp_enabled", _api_cuda_backend_cudnn_sdp_enabled)
     if not hasattr(cuda_backend, "matmul") or not isinstance(cuda_backend.matmul, _MatmulBackend):
         cuda_backend.matmul = _MatmulBackend()
+    # Distinguish automatic dispatch from an explicit cuBLAS request so
+    # callers can restore the previous policy after a scoped override.
     cuda_backend._preferred_blas_library = getattr(
-        cuda_backend, "_preferred_blas_library", "cublas")
+        cuda_backend, "_preferred_blas_library", "default")
     cuda_backend.preferred_blas_library = _preferred_blas_library
     mps = _modules.get("torch.backends.mps")
     if mps is None:

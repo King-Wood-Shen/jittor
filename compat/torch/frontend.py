@@ -33,6 +33,15 @@ _precision_state: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDiction
 _conv_replay_policy = ContextVar("jittor_conv_replay_policy", default=None)
 
 
+def _frontend_blas_preference(cls):
+    from .context import get_install_context
+    context = get_install_context(cls._frontend_backend)
+    replay = _conv_replay_policy.get()
+    if replay is not None and replay[0] is context.state.get("cuda_runtime"):
+        return replay[2]
+    return context.target_namespace.backends.cuda._preferred_blas_library
+
+
 def _frontend_conv_policy(cls):
     state = _precision_state.get(cls)
     if state is None:
@@ -48,9 +57,14 @@ def _frontend_conv_policy(cls):
 
 def capture_conv_benchmark_policy(backend):
     from .context import get_install_context
-    state = get_install_context(backend).state["cuda_runtime"]
+    context = get_install_context(backend)
+    state = context.state["cuda_runtime"]
     replay = _conv_replay_policy.get()
-    return replay if replay is not None and replay[0] is state else (state, int(state.conv_benchmark))
+    if replay is not None and replay[0] is state:
+        return replay
+    # Preserve the Linear dispatch choice across checkpoint recomputation.
+    blas = context.target_namespace.backends.cuda._preferred_blas_library
+    return state, int(state.conv_benchmark), blas
 
 
 def validate_conv_benchmark_policy_write(state, value):
@@ -345,6 +359,7 @@ def make_tensor_type(backend):
         "_frontend_autograd_policy": 3,
         "_frontend_view_base_ownership": True,
         "_frontend_precision_policy": classmethod(_frontend_precision_policy),
+        "_frontend_blas_preference": classmethod(_frontend_blas_preference),
         "_frontend_conv_policy": classmethod(_frontend_conv_policy),
         "_make_subclass": staticmethod(tensor_make_subclass),
         "clone": clone,
