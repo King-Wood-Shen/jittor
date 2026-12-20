@@ -212,10 +212,12 @@ def _looks_like_dtype(x):
 
 
 def _torch_var_sum(self, *a, **k):
-    if (_ovisocr2_scan.get() and a == (-2,) and not k and self.ndim == 5
-            and self.shape[1] == 16 and 0 < self.shape[3] == self.shape[4] < 64
-            and _jittor_dtype_name(self.dtype) == "float32"):
-        return _delta_row_sum(self)
+    if _ovisocr2_scan.get() and _jittor_dtype_name(self.dtype) == "float32":
+        triangular = (a == (-2,) and not k and self.ndim == 5
+                      and self.shape[1] == 16 and 0 < self.shape[3] == self.shape[4] < 64)
+        recurrent = (not a and k == {"dim": -2} and tuple(self.shape) == (1, 16, 128, 128))
+        if triangular or recurrent:
+            return _delta_row_sum(self)
     _context = get_install_context(jt)
     _native = _context.state["tensor_shape_api"]
     _orig_var_sum = _native['_orig_var_sum']

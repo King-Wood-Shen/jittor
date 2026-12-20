@@ -70,20 +70,36 @@ def cumprod(input, dim=-1, dtype=None, out=None, axis=None, **kwargs):
 
 
 def _delta_row_sum(x):
-    """Sum a triangular update along rows with four independent accumulators."""
+    """Reproduce the FP32 vector-output reduction for square delta updates."""
     import jittor as jt
     shape = tuple(x.shape)
+    # At width 128 each of the participating warps uses four accumulators.
+    # Narrow triangular updates use only one warp per output.
+    warps = 4 if shape[-1] == 128 else 1
     return jt.code(shape[:-2] + shape[-1:], x.dtype, [x.contiguous()], cuda_src=r"""
 __global__ void delta_row_sum(const float *p, float *out, int n, int width) {
+    constexpr int warps = @WARPS;
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     int offset = (i / width) * width * width + i % width;
-    float sums[4] = {};
-    for (int row = 0; row < width; ++row)
-        sums[row & 3] = __fadd_rn(sums[row & 3], p[offset + row * width]);
-    out[i] = __fadd_rn(__fadd_rn(__fadd_rn(sums[0], sums[1]), sums[2]), sums[3]);
+    float sums[warps][4] = {};
+    for (int row = 0; row < width; ++row) {
+        float &v = sums[row % warps][(row / warps) & 3];
+        v = __fadd_rn(v, p[offset + row * width]);
+    }
+    float partial[warps];
+    #pragma unroll
+    for (int w = 0; w < warps; ++w) {
+        const float *a = sums[w];
+        partial[w] = __fadd_rn(__fadd_rn(__fadd_rn(a[0], a[1]), a[2]), a[3]);
+    }
+    #pragma unroll
+    for (int step = warps / 2; step > 0; step /= 2)
+        for (int w = 0; w < step; ++w)
+            partial[w] = __fadd_rn(partial[w], partial[w + step]);
+    out[i] = partial[0];
 }
 int n = out0->numel();
-delta_row_sum<<<(n + 255) / 256, 256>>>(in0_p, out0_p, n, in0->shape[4]);
+delta_row_sum<<<(n + 255) / 256, 256>>>(in0_p, out0_p, n, in0->numel() / n);
 CHECK(0 == cudaGetLastError());
-""")
+""".replace("@WARPS", str(warps)))

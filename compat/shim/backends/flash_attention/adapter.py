@@ -2,8 +2,12 @@
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 import pathlib
+from contextvars import ContextVar
 from types import ModuleType
 from typing import Optional, Tuple
+
+_ovisocr2_prefill = ContextVar("ovisocr2_prefill", default=False)
+
 
 def _window_size_pair(window_size, window_size_left=-1, window_size_right=-1) -> Tuple[int, int]:
     import importlib as _importlib
@@ -271,7 +275,10 @@ def _make_official_backend(low_level: ModuleType, root: pathlib.Path,
         needs_grad = _grad_enabled(q, k, v)
         dropout = float(dropout_p or 0.0)
         _check_dropout_backward(q, dropout, needs_grad)
-        if (packed_low_level is not None and not needs_grad and dropout == 0.0
+        # The single-token GQA path needs the packed adapter. For prefill
+        # let the regular backend select and combine KV splits.
+        if (packed_low_level is not None and not _ovisocr2_prefill.get()
+                and not needs_grad and dropout == 0.0
                 and not return_attn_probs):
             return _call_packed(packed_low_level.fwd, q, k, v, float(softmax_scale), bool(causal), wl, wr)
         if needs_grad:

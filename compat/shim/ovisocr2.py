@@ -17,7 +17,7 @@ def _norm(module):
 
     @wraps(original)
     def forward(x):
-        if module.training or not _active(x) or x.shape[-1] != 1024:
+        if module.training or not _active(x) or x.shape[-1] not in (256, 1024):
             return original(x)
         from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import (
             _DirectBf16Rsqrt, _OrderedBf16Mean)
@@ -100,6 +100,23 @@ def _linear_attention(att):
     att.recurrent_gated_delta_rule = _delta(att.recurrent_gated_delta_rule)
 
 
+def _attention(att):
+    from jittor.compat.shim.backends.flash_attention.adapter import _ovisocr2_prefill
+    original = att.forward
+
+    @wraps(original)
+    def dispatch(hidden_states, *args, **kwargs):
+        use_dense = (not att.training and _active(hidden_states)
+                     and hidden_states.shape[-2] > 1)
+        token = _ovisocr2_prefill.set(use_dense)
+        try:
+            return original(hidden_states, *args, **kwargs)
+        finally:
+            _ovisocr2_prefill.reset(token)
+
+    att.forward = dispatch
+
+
 def configure(module, model_id):
     """Bind only to an explicitly selected OvisOCR2 model or its isolated layer."""
     if (model_id != "ATH-MaaS/OvisOCR2"
@@ -111,8 +128,10 @@ def configure(module, model_id):
         cls = type(layer)
         if cls.__module__ != "transformers.models.qwen3_5.modeling_qwen3_5":
             continue
-        if cls.__name__ == "Qwen3_5RMSNorm" and tuple(layer.weight.shape) == (1024,):
+        if cls.__name__ == "Qwen3_5RMSNorm" and tuple(layer.weight.shape) in ((256,), (1024,)):
             _norm(layer)
+        elif cls.__name__ == "Qwen3_5Attention" and layer.head_dim == 256:
+            _attention(layer)
         elif (cls.__name__ == "Qwen3_5GatedDeltaNet"
               and tuple(layer.conv1d.weight.shape) == (6144, 1, 4)
               and layer.conv1d.bias is None and layer.conv1d.groups == 6144
