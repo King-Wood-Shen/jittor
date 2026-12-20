@@ -98,6 +98,35 @@ def _interpolate(img, x, y, ids, mode):
     raise ValueError("unsupported interpolation mode: {}".format(mode))
 
 
+def _bicubic_aa_float_weights(input_size, output_size):
+    """Separable FP32 bicubic coefficients for host image preprocessing."""
+    import math
+    import numpy as np
+
+    f = np.float32
+    scale = f(input_size / output_size)
+    stretch = max(scale, f(1))
+    support = f(2) * stretch
+    width = 2 * math.ceil(support) + 1
+    center = scale * (np.arange(output_size, dtype=f)[:, None] + f(.5))
+    first = np.maximum(0, (center - support + f(.5)).astype(np.int32))
+    stop = np.minimum(input_size, (center + support + f(.5)).astype(np.int32))
+    taps = first + np.arange(width, dtype=np.int32)
+    distance = np.abs(taps.astype(f) - center + f(.5)) * (f(1) / stretch)
+
+    # Round once per multiply-add, including the final cubic term.
+    def mad(a, b, c):
+        return (a.astype(np.float64) * b + c).astype(f)
+
+    near = mad(mad(distance, f(1.5), f(-2.5)) * distance, distance, f(1))
+    far = mad(mad(mad(distance, f(-.5), f(2.5)), distance, f(-4)), distance, f(2))
+    values = np.where(distance < 1, near, np.where(distance < 2, far, f(0)))
+    values[taps >= stop] = 0
+    total = np.cumsum(values, axis=1)[:, -1:]
+    values /= np.where(total == 0, f(1), total)
+    return np.minimum(taps, input_size - 1), values, None
+
+
 def _antialias_weights(input_size, output_size, mode, integer, dtype, align_corners):
     import math
     import numpy as np
@@ -158,14 +187,18 @@ def _antialias_resize(img, size, mode, align_corners):
         for axis, length in ((3, size[1]), (2, size[0])):
             if value.shape[axis] == length:
                 continue
-            indices, weights, precision = _antialias_weights(
-                value.shape[axis],
-                length,
-                mode,
-                integer,
-                "float64" if dtype == "float64" else "float32",
-                align_corners,
-            )
+            if (mode == "bicubic" and not align_corners and dtype == "float32"
+                    and img.placement_backend == 0):
+                indices, weights, precision = _bicubic_aa_float_weights(value.shape[axis], length)
+            else:
+                indices, weights, precision = _antialias_weights(
+                    value.shape[axis],
+                    length,
+                    mode,
+                    integer,
+                    "float64" if dtype == "float64" else "float32",
+                    align_corners,
+                )
             positions = jt.array(indices).stop_grad()
             coefficients = (
                 jt.array(weights, dtype="float64") if dtype == "float64" else jt.array(weights)
