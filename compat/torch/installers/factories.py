@@ -341,6 +341,13 @@ def _constructor_adapter(name, orig, _accepts_dtype, *args, **kwargs):
     # map it onto the next positional slot (only full/full_like ever get it).
     if "fill_value" in kwargs:
         args = tuple(args) + (kwargs.pop("fill_value"),)
+    # A Python integer fill defines an index tensor even under a floating
+    # default dtype. Resolve after normalizing size= and fill_value=.
+    if name == "full" and len(args) == 2 and kwargs.get("dtype") is None:
+        if isinstance(args[1], (bool, np.bool_)):
+            kwargs["dtype"] = "bool"
+        elif isinstance(args[1], (int, np.integer)):
+            kwargs["dtype"] = "int64"
     if name == "arange" and kwargs.get("dtype") is None:
         # Native arange keeps integer ranges in int32. Torch instead infers
         # int64 from all-integral bounds, and the default floating dtype when
