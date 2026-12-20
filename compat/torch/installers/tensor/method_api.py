@@ -1889,9 +1889,32 @@ def _detached_meta_float_scalar(value, scalar):
             and _jittor_dtype_name(value.dtype) in ("float16", "bfloat16", "float32", "float64"))
 
 
+def _cuda_scalar_powf(exponent, base):
+    # The generic signed power uses double. Its final FP32 rounding can
+    # differ from CUDA powf and shift long-context rotary phases.
+    flat = exponent.contiguous().reshape(-1)
+    result = _owner.jt.code(
+        flat.shape, flat.dtype, [flat], data={"base": float(base)},
+        cuda_header="""
+        static __global__ void scalar_powf(const float* x, float* y, int n, float base) {
+            int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < n) y[i] = powf(base, x[i]);
+        }
+        """,
+        cuda_src="""
+        scalar_powf<<<(in0_shape0 + 255) / 256, 256>>>(
+            in0_p, out0_p, in0_shape0, data.at("base"));
+        """)
+    return result.reshape(exponent.shape)
+
+
 def _tensor_rpow(self, other):
     if _detached_meta_float_scalar(self, other):
         return _to(self, device="meta", copy=True)
+    if (type(other) in (int, float) and 0 < other <= 3.4028234663852886e38
+            and _jittor_dtype_name(self.dtype) == "float32" and self.is_cuda
+            and not self.requires_grad and 0 < self.numel() <= 2**31 - 256):
+        return _cuda_scalar_powf(self, other)
     if (_preserve_autocast_arithmetic()
             and _own_dtype_name(
                 self, get_install_context(_owner.jt).state["tensor_native_api"])
