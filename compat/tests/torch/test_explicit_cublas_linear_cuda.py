@@ -108,3 +108,28 @@ def test_frozen_sliced_sequence(policy, monkeypatch):
     torch.nn.functional.linear(x.contiguous(), weight)
     torch.nn.functional.linear(x, weight.clone().requires_grad_(True))
     assert seen == [(3, 7, 16)]
+
+
+@pytest.mark.parametrize("preference", ["default", "cublas"])
+def test_weight_gradient_captures_backend_and_keeps_mixed_derivatives(policy, monkeypatch, preference):
+    route = importlib.import_module("jittor.backends.cuda.kernels.cublas.lt_linear_cuda")
+    calls = []
+    classic = route._classic_weight_adjoint_forward
+
+    def observe(g, x):
+        calls.append((tuple(g.shape), tuple(x.shape)))
+        return classic(g, x)
+
+    monkeypatch.setattr(route, "_classic_weight_adjoint_forward", observe)
+    policy.preferred_blas_library(preference)
+    opts = dict(device="cuda", dtype=torch.bfloat16)
+    x, w, g = [torch.ones(shape, **opts).requires_grad_(True)
+               for shape in ((2, 32, 128), (128, 128), (2, 32, 128))]
+    loss = (torch.nn.functional.linear(x, w).float() * g.float()).sum()
+    policy.preferred_blas_library("default" if preference == "cublas" else "cublas")
+    dw = torch.autograd.grad(loss, w, create_graph=True)[0]
+    assert calls == ([((64, 128), (64, 128))] if preference == "cublas" else [])
+    dx, dg = torch.autograd.grad(dw.float().sum(), (x, g))
+    for tensor, expected in ((dw, 64), (dx, 128), (dg, 128)):
+        assert tensor.is_cuda and tensor.dtype == torch.bfloat16
+        np.testing.assert_array_equal(tensor.detach().float().cpu().numpy(), expected)

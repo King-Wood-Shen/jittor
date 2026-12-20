@@ -991,8 +991,12 @@ class _FullReductionBf16BiaslessLinear(jt.Function):
                     dx = dx.reshape(x.shape)
                 # The direct strict product flattens all leading rows and
                 # preserves the original rank-2 weight-gradient shape.
-                dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x) \
-                    if self.wants[1] else None
+                dw = None
+                if self.wants[1]:
+                    if getattr(self, "classic_weight_adjoint", False):
+                        dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x, classic=True)
+                    else:
+                        dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x)
         finally:
             try:
                 core._reset_float32_precision(previous_precision)
@@ -1015,6 +1019,16 @@ class _FullReductionBf16ClassicLinear(_FullReductionBf16BiaslessLinear):
             return self.cublas_ops.cublas_matmul(x, weight, False, True, False)
 
 
+class _ExplicitClassicLinear(_FullReductionBf16ClassicLinear):
+    """Capture an explicit classic preference even if it changes before backward."""
+
+    classic_weight_adjoint = True
+
+
+def _classic_weight_adjoint_forward(grad, x):
+    return get_library_ops("cublas").cublas_matmul(grad, x, True, False, False)
+
+
 def _lt_bf16_weight_adjoint_forward(grad, x):
     rows, cin, cout = int(x.shape[0]), int(x.shape[1]), int(grad.shape[1])
     return jt.code([cout, cin], "bfloat16", [grad, x],
@@ -1030,7 +1044,11 @@ class _FullReductionBf16WeightAdjoint(jt.Function):
         self.precision_snapshot = jt.core._get_float32_precision()
         self.saved = (grad, x)
         self.wants = tuple(bool(value.requires_grad) for value in self.saved)
+        if self.classic:
+            return _classic_weight_adjoint_forward(grad, x)
         return _lt_bf16_weight_adjoint_forward(grad, x)
+
+    classic = False
 
     def grad(self, grad):
         if grad is None:
@@ -1056,8 +1074,12 @@ class _FullReductionBf16WeightAdjoint(jt.Function):
         return dg, dx
 
 
-def _full_reduction_bf16_weight_adjoint(grad, x):
-    """dW=G.T@X using original dense G/X and full FP32 Lt reduction."""
+class _ClassicWeightAdjoint(_FullReductionBf16WeightAdjoint):
+    classic = True
+
+
+def _full_reduction_bf16_weight_adjoint(grad, x, *, classic=False):
+    """dW=G.T@X using original dense G/X and full FP32 reduction."""
     g = grad.reshape((-1, int(grad.shape[-1]))).contiguous()
     x = x.reshape((-1, int(x.shape[-1]))).contiguous()
     qualified = (jt.flags.use_cuda and _CUDA_BUILD and int(jt.flags.amp_reg) == 0
@@ -1070,7 +1092,10 @@ def _full_reduction_bf16_weight_adjoint(grad, x):
     if not qualified:
         raise RuntimeError("full-reduction BF16 weight adjoint requires qualified CUDA operands")
     if _output_requires_grad(g, x):
-        return _FullReductionBf16WeightAdjoint.apply(g, x)
+        adjoint = _ClassicWeightAdjoint if classic else _FullReductionBf16WeightAdjoint
+        return adjoint.apply(g, x)
+    if classic:
+        return _classic_weight_adjoint_forward(g, x)
     return _lt_bf16_weight_adjoint_forward(g, x)
 
 
@@ -1116,9 +1141,11 @@ def lt_linear_biasless_cuda(x, weight):
     # Only eligible full-reduction BF16 operands reach here. In particular,
     # classic GEMM cannot implement the separate no-split-K policy.
     preference = getattr(type(x), "_frontend_blas_preference", None)
-    if small_weight_adjoint or (preference is not None and preference() == "cublas"):
+    explicit_classic = preference is not None and preference() == "cublas"
+    if small_weight_adjoint or explicit_classic:
         if _output_requires_grad(x, weight):
-            return _FullReductionBf16ClassicLinear.apply(x, weight)
+            op = _ExplicitClassicLinear if explicit_classic else _FullReductionBf16ClassicLinear
+            return op.apply(x, weight)
         with jt.flag_scope(amp_reg=0):
             return get_library_ops("cublas").cublas_matmul(x, weight, False, True, False)
     if _output_requires_grad(x, weight):
