@@ -667,7 +667,31 @@ def _draw_from_generator(name, generator, args, kwargs):
     return t
 
 
+def _cuda_single_draw(weights, num_samples, replacement=False):
+    """Use the CUDA owner's call-ordered stream for a contiguous FP32 draw."""
+    from jittor._runtime.backend_libraries import get_library_ops
+    from jittor._runtime.dispatch import dispatch_context
+
+    if (num_samples != 1 or replacement or not isinstance(weights, jt.Var)
+            or weights.ndim not in (1, 2)
+            or not weights.numel() or _jittor_dtype_name(weights.dtype) != "float32"
+            or not weights._storage_is_contiguous()):
+        return None
+    placement = dispatch_context(weights)
+    if placement.backend != "cuda":
+        return None
+    target = get_install_context(jt).target_namespace
+    with target.cuda.device(placement.device_id), jt.no_grad():
+        keys = get_library_ops("curand", load=True).curand_exponential_race(weights)
+        indices, _ = jt.arg_reduce(keys.stop_grad(), "max", -1, True)
+        return indices.cast("int64")
+
+
 def _global_random_adapter(original, name, args, kwargs):
+    if name == "multinomial" and args and "out" not in kwargs:
+        result = _cuda_single_draw(*args, **kwargs)
+        if result is not None:
+            return result
     # The core owns the selected CPU global stream. Frontend dispatch only
     # chooses the core permutation algorithm, never a second PRNG/shuffle.
     if name == "randperm":
