@@ -96,7 +96,8 @@ class NativeOperation:
                 implementation = implementation()
             if self._operation_key in ("mul", "multiply") and len(args) == 2 and not kwargs:
                 left, right = args
-                if isinstance(left, context.state["Var"]) and type(right) is float:
+                if (isinstance(left, context.state["Var"]) and type(right) is float
+                        and _dtype_name(left.dtype) in ("int8", "int16", "int32", "int64", "uint8", "bool", "bfloat16")):
                     return left * right
             if self._operation_key == "exp" and len(args) == 1 and not kwargs:
                 value = args[0]
@@ -106,7 +107,9 @@ class NativeOperation:
                     # the operand dtype, including the output used by backward.
                     if not (value.is_cuda and autocast_is_enabled("cuda")):
                         with jittor.flag_scope(amp_reg=jittor.amp_flags.keep_white):
-                            return implementation(value)
+                            # A following .float() must read the rounded half
+                            # value even if both operations would otherwise fuse.
+                            return implementation(value).stop_fuse()
             if promoted_integer_sqrt:
                 with jittor.flag_scope(amp_reg=1):
                     return implementation(*args, **kwargs)

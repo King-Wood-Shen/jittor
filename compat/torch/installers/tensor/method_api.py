@@ -1781,7 +1781,7 @@ _FAST_BINARY_OPERATORS = ('__add__', '__radd__', '__sub__', '__rsub__',
                           '__mul__', '__rmul__', '__truediv__', '__rtruediv__')
 
 
-def _low_precision_python_float_mul(self, other):
+def _promoted_python_float_mul(self, other):
     if type(other) is not float:
         return None
     context = get_install_context(_owner.jt)
@@ -1791,6 +1791,10 @@ def _low_precision_python_float_mul(self, other):
         target = own
     elif own in ("int8", "int16", "int32", "int64", "uint8", "bool"):
         target = _owner._dtype_to_str(context.target_namespace.result_type(self, other))
+        if target == "float64":
+            # The reflected path constructs the Python scalar directly at
+            # double precision instead of widening a float32 constant.
+            return _promoting_binary(self, other, '__rmul__', True)
         if target not in ("bfloat16", "float16"):
             return None
     else:
@@ -1869,7 +1873,7 @@ def _tensor_rsub(self, other):
 
 
 def _tensor_mul(self, other):
-    half_scalar = _low_precision_python_float_mul(self, other)
+    half_scalar = _promoted_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
     if (isinstance(other, _NativeVar)
@@ -1894,7 +1898,7 @@ def _tensor_mul(self, other):
 
 
 def _tensor_rmul(self, other):
-    half_scalar = _low_precision_python_float_mul(self, other)
+    half_scalar = _promoted_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
     if type(other) in (int, float) and _preserve_autocast_arithmetic():

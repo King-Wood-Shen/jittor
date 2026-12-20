@@ -404,6 +404,12 @@ class TestTypePromotion(Base):
                     y = torch.exp(result)
                     self.assertEqual(y.dtype, dtype)
                     self.ae(y.float().cpu().numpy(), rounded(np.exp(expected)), dev)
+                torch.set_default_dtype(torch.float64)
+                wide = torch.tensor(vals, device=dev, dtype=torch.int64)
+                for result in (wide * scale, scale * wide, torch.mul(wide, scale)):
+                    self.assertEqual(result.dtype, torch.float64)
+                    self.assertFalse(result.requires_grad)
+                    self.ae(result.cpu().numpy(), vals.astype(np.float64) * scale, dev)
             finally:
                 torch.set_default_dtype(old)
         both_devices(body)
