@@ -572,13 +572,13 @@ PyObject* activation_module(PyTypeObject* type, PyObject* dict, PyObject* x) {
     if (current != function) { PyErr_Clear(); return nullptr; }
     if (PyDict_GET_SIZE(residual_offers)) return nullptr;
     Var* v = GET_RAW_PTR(VarHolder, x)->var;
-    // CUDA BF16 SiLU uses the canonical FP32 opmath and single public
+    // CUDA FP16 and BF16 SiLU use the canonical FP32 opmath and single public
     // narrowing boundary. Decline before consuming a fusion offer: execute
     // must let the canonical function decide both fusion and arithmetic.
     bool cuda_input = v->placement.explicit_backend
         ? v->placement.device.backend == BackendId::Cuda
         : runtime_flag_use_cuda() && accelerator_backend_id() == BackendId::Cuda;
-    if (silu && v->dtype() == ns_bfloat16 && cuda_input) return nullptr;
+    if (silu && cuda_input && (v->dtype() == ns_bfloat16 || v->dtype() == ns_float16)) return nullptr;
     if (!fuse_activation_key) fuse_activation_key = PyUnicode_InternFromString("_fuse_activation");
     PyObject** xdict = _PyObject_GetDictPtr(x);
     PyObject* entry = xdict && *xdict ? PyDict_GetItem(*xdict, fuse_activation_key) : nullptr;

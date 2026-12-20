@@ -63,3 +63,30 @@ def _silu_and_mul_cuda(x):
 
 
 __all__ = []
+
+
+def _supports_fp16_silu(x, inplace=False):
+    return (isinstance(x, jt.Var) and not inplace
+            and _jittor_dtype_name(x.dtype) == "float16"
+            and not _output_requires_grad(x)
+            and x._storage_is_contiguous() and int(x.numel()) > 0)
+
+
+@optional_kernel("nn.silu.inference", "cuda", dtypes=("float16",),
+                 supports=_supports_fp16_silu)
+def _fp16_silu_cuda(x, inplace=False):
+    """Match the FP32 quotient used before narrowing in the gated kernel."""
+    return _stop_grad_outputs(jt.code(x.shape, x.dtype, [x], cuda_src=r"""
+        __global__ static void silu_quotient(
+                const in0_type* x, out0_type* y, int64_t count) {
+            int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+            for (; i < count; i += int64_t(gridDim.x) * blockDim.x) {
+                float value = static_cast<float>(x[i]);
+                y[i] = out0_type(__fdiv_rn(value, __fadd_rn(1.0f, expf(-value))));
+            }
+        }
+        int64_t n = in0->num;
+        int blocks = (n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096;
+        silu_quotient<<<blocks, 256>>>(in0_p, out0_p, n);
+        CHECK(cudaGetLastError() == cudaSuccess);
+    """))
