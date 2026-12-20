@@ -388,6 +388,11 @@ def onnx_export(*args, **kwargs):
 def _api_rsqrt(x):
     from ..amp import _preserve_autocast_arithmetic
     from jittor._core.dtypes import dtype_name
+    # Keep the square root in FP32 to avoid a second BF16 rounding.
+    if (jt.flags.use_cuda and jt.flags.no_grad and isinstance(x, jt.Var)
+            and dtype_name(x.dtype) == "bfloat16" and x.is_cuda):
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            return (1.0 / jt.sqrt(x.float32())).bfloat16()
     if (_preserve_autocast_arithmetic()
             and dtype_name(x.dtype) == "float32"):
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
