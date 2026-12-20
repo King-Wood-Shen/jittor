@@ -1920,7 +1920,36 @@ def _tensor_pow(self, other):
     return _promoting_binary(self, other, '__pow__', False)
 
 
+def _host_vector_powf(exponent, base):
+    """Opt-in x86 AVX2 SLEEF rounding for explicit, detached host tensors."""
+    jt = _owner.jt
+    with jt.flag_scope(use_cuda=0, amp_reg=0):
+        flat = exponent.contiguous().reshape(-1)
+        result = jt.code(
+            flat.shape, flat.dtype, [flat], data={"base": float(base)},
+            cpu_header="""
+            #include <immintrin.h>
+            extern "C" __m256 Sleef_powf8_u10avx2(__m256, __m256);
+            """,
+            cpu_src="""
+            const __m256 b = _mm256_set1_ps(data.at("base"));
+            for (int64_t i = 0; i < in0_shape0; i += 8) {
+                __m256 x = _mm256_loadu_ps(in0_p + i);
+                _mm256_storeu_ps(out0_p + i, Sleef_powf8_u10avx2(b, x));
+            }
+            """)
+        result.compile_options = {"FLAGS: -mavx2 -lsleef ": 1}
+        return result.reshape(exponent.shape).detach()
+
+
 def _tensor_rpow(self, other):
+    from jittor._runtime.environment import getenv
+    if (getenv("JITTOR_TORCH_SLEEF_AVX2") == "1"
+            and type(other) in (int, float) and 0 < other <= 3.4028234663852886e38
+            and self.placement_backend == 0 and not self.requires_grad
+            and _jittor_dtype_name(self.dtype) == "float32"
+            and self.numel() > 0 and self.numel() % 8 == 0):
+        return _host_vector_powf(self, other)
     if (_preserve_autocast_arithmetic()
             and _own_dtype_name(
                 self, get_install_context(_owner.jt).state["tensor_native_api"])
