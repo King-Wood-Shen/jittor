@@ -1514,12 +1514,8 @@ def _api_cuda_backend_sdp_kernel(*a, **k):
     return _SDPKernel()
 
 
-#: torch's four SDPA backend switches. Attention here picks its own kernel, so
-#: these only record the requested state -- but torch pairs every setter with a
-#: getter, and callers read it back (MiniMax-H3's encoder saves
-#: `cudnn_sdp_enabled()`, forces cuDNN SDPA on, and restores the saved value).
-#: There is no cuDNN fused SDPA here, so `cudnn_sdp_enabled()` defaults to False;
-#: the other three match torch's defaults.
+#: The BF16 CUDA path honors an explicit math-only selection. Other
+#: combinations retain automatic dispatch and expose the requested flags.
 _SDP_BACKEND_FLAGS = {
     "flash": True,
     "mem_efficient": True,
