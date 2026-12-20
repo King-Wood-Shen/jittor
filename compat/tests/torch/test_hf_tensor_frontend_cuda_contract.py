@@ -53,3 +53,12 @@ def test_gelu_constructor_rejects_inplace_before_forward():
         actual = torch.nn.GELU(approximate=mode)(x)
         expected = torch.nn.functional.gelu(x, approximate=mode)
         np.testing.assert_array_equal(actual.cpu().numpy(), expected.cpu().numpy())
+
+
+def test_normal_quantile_cuda():
+    p = torch.tensor([0.25, 0.5, 0.75], device="cuda")
+    dist = torch.distributions.normal.Normal(2., 3.)
+    values = dist.icdf(p)
+    assert values.device.type == "cuda"
+    np.testing.assert_allclose(values.cpu().numpy(), [-0.02346925, 2., 4.02346925], atol=1e-6)
+    np.testing.assert_allclose(dist.cdf(values).cpu().numpy(), p.cpu().numpy(), atol=1e-6)
