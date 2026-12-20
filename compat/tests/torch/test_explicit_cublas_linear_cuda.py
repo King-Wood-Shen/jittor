@@ -78,3 +78,33 @@ def test_explicit_classic_scope(policy, monkeypatch):
         policy.matmul.allow_bf16_reduced_precision_reduction = (False, False)
         policy.preferred_blas_library("cublas")
         assert route.lt_linear_biasless_cuda(a, layer.weight) is None
+
+
+def test_frozen_sliced_sequence(policy, monkeypatch):
+    policy.preferred_blas_library("cublas")
+    seen = []
+    original = jt.nn.bmm_transpose
+
+    def observe(a, b):
+        seen.append(tuple(a.shape))
+        return original(a, b)
+
+    monkeypatch.setattr(jt.nn, "bmm_transpose", observe)
+    opts = dict(device="cuda", dtype=torch.bfloat16)
+    source = torch.ones((3, 11, 16), **opts).requires_grad_(True)
+    weight = torch.ones((32, 16), **opts)
+    x = source[:, 4:, :]
+    assert x.stride() == (176, 16, 1)
+    y = torch.nn.functional.linear(x, weight)
+    assert seen == [(3, 7, 16)]
+    assert y.is_cuda and y.dtype == torch.bfloat16
+    np.testing.assert_array_equal(y.detach().float().cpu().numpy(), 16)
+    y.backward(torch.ones_like(y))
+    assert source.grad.is_cuda and weight.grad is None
+    dx = source.grad.float().cpu().numpy()
+    np.testing.assert_array_equal(dx[:, :4], 0)
+    np.testing.assert_array_equal(dx[:, 4:], 32)
+    assert x.stride() == (176, 16, 1)
+    torch.nn.functional.linear(x.contiguous(), weight)
+    torch.nn.functional.linear(x, weight.clone().requires_grad_(True))
+    assert seen == [(3, 7, 16)]

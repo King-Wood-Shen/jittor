@@ -1074,9 +1074,32 @@ def _full_reduction_bf16_weight_adjoint(grad, x):
     return _lt_bf16_weight_adjoint_forward(g, x)
 
 
+def _frozen_batch_product(x, weight):
+    """Preserve batch boundaries when a sliced sequence cannot fold into rows."""
+    if (x.ndim != 3 or weight.ndim != 2 or x.shape[0] <= 1
+            or x._storage_is_contiguous() or weight.requires_grad
+            or not _output_requires_grad(x) or not weight._storage_is_contiguous()):
+        return None
+    stride, row, col = x._storage_strides()
+    if col != 1 or row != x.shape[2] or stride <= x.shape[1] * row:
+        return None
+    if any(_jittor_dtype_name(v.dtype) != "bfloat16" for v in (x, weight)):
+        return None
+    # Folding the batch and sequence dimensions changes the reduction used
+    # for dX. Only pack the rows after deciding to keep the batch dimension.
+    packed = x.contiguous()
+    if not _supports_full_reduction_bf16_biasless(packed, weight, require_forward_scale=False):
+        return None
+    with jt.flag_scope(amp_reg=0):
+        return jt.nn.bmm_transpose(packed, weight.unsqueeze(0))
+
+
 def lt_linear_biasless_cuda(x, weight):
     """Explicit full-reduction BF16 Linear without a bias, or None."""
     if not _supports_full_reduction_bf16_biasless(x, weight, require_forward_scale=False):
+        if (jt.flags.use_cuda and _CUDA_BUILD and isinstance(x, jt.Var)
+                and isinstance(weight, jt.Var) and _on_the_device(x, weight)):
+            return _frozen_batch_product(x, weight)
         return None
     forward_scale = _rows_of(x) * int(weight.shape[0]) * int(weight.shape[1]) >= (1 << 18)
     small_weight_adjoint = (not forward_scale and _output_requires_grad(x, weight)
