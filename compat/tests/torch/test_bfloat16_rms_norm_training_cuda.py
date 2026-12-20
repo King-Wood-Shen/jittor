@@ -1,4 +1,4 @@
-"""CUDA BF16 frozen-affine training RMS; no external model assets.
+"""CUDA BF16 training RMS; no external model assets.
 Primitive API: OrderedMean.apply(F32 x) last-dim/keepdim;
 DirectRsqrt.apply(F32 positive x). All numerical references are NumPy-only.
 """
@@ -204,3 +204,25 @@ def test_square_direct_nonzero_mixed_hvp():
     np.testing.assert_allclose(_host(y,torch.float32),af*af,rtol=1.3e-6,atol=1e-5)
     for actual,gold in [(first,2*gf*af),(hx,2*gf*vf),(hg,2*af*vf)]:
         _nonzero_close(_host(actual,torch.float32),gold,1.3e-6,1e-5)
+
+
+@pytest.mark.parametrize("amp", [False, True])
+def test_trainable_affine_accumulation(amp):
+    backend = _backend()
+    # Unit inputs and a balanced upstream gradient make the projection term
+    # vanish. Both the normalized value and the scale round to one in BF16.
+    signs = np.tile(np.array([1., -1.], dtype=np.float32), 64)
+    gamma = _tensor(np.ones(128, np.float32), requires_grad=True)
+    for step in range(1, 4):
+        x = _tensor(np.ones((2, 128), np.float32), requires_grad=True)
+        dy = np.stack([signs, signs])
+        with torch.autocast('cuda', dtype=torch.bfloat16) if amp else nullcontext():
+            assert not backend._supports_bfloat16_rms_training(x, gamma)
+            assert backend._supports_trainable_bfloat16_rms(x, gamma)
+            y = backend._rms_norm_training_cuda(x, gamma, 1e-6)
+        y.backward(_tensor(dy))
+        np.testing.assert_array_equal(_host(y, torch.bfloat16), np.ones_like(dy))
+        np.testing.assert_array_equal(_host(x.grad, torch.bfloat16), dy)
+        np.testing.assert_array_equal(_host(gamma.grad, torch.bfloat16), signs * (2 * step))
+    with torch.no_grad():
+        assert not backend._supports_trainable_bfloat16_rms(x, gamma)
