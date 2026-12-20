@@ -177,6 +177,15 @@ def _interpolate(input=None, size=None, scale_factor=None,
         size = tuple(_interpolation_size(d) for d in size)
     else:
         size = _interpolation_size(size)
+    if (mode == "bilinear" and not antialias and not ac and scale_factor is None
+            and isinstance(size, tuple) and len(size) == 2
+            and all(type(dim) is int and dim > 0 for dim in size)
+            and isinstance(input, jt.Var) and input.dim() == 4
+            and _jittor_dtype_name(input.dtype) == "bfloat16"):
+        from jittor.backends.cuda.kernels.nn.bilinear_cuda import _bilinear_cuda
+        fast = _bilinear_cuda(input, size, mode, ac, False)
+        if fast is not None:
+            return fast
     result = _jt_interpolate(input, size=size, scale_factor=scale_factor,
                              mode=mode, align_corners=ac, antialias=antialias)
     # Bilinear coordinates and products accumulate in float32. Round once
