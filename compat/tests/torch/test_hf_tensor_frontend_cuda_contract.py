@@ -43,3 +43,13 @@ def test_as_tensor_preserves_native_cuda_runtime_placement():
         assert isinstance(imported, torch.Tensor)
         assert imported.device.type == copied.device.type == "cuda"
         np.testing.assert_array_equal(imported.cpu().numpy(), np.arange(12).reshape(3, 4))
+
+
+def test_gelu_constructor_rejects_inplace_before_forward():
+    with pytest.raises(TypeError):
+        torch.nn.GELU(inplace=True)
+    x = torch.arange(6, dtype=torch.float32, device="cuda")
+    for mode in ("none", "tanh"):
+        actual = torch.nn.GELU(approximate=mode)(x)
+        expected = torch.nn.functional.gelu(x, approximate=mode)
+        np.testing.assert_array_equal(actual.cpu().numpy(), expected.cpu().numpy())

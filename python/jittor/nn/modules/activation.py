@@ -152,6 +152,10 @@ class LogSoftmax(_FunctionModule):
 class GELU(_FunctionModule):
     _function_name = "gelu"
 
+    def __init__(self, approximate="none"):
+        # Activation factories probe supported keywords at construction.
+        super().__init__(approximate=approximate)
+
 
 class SiLU(_FunctionModule):
     _function_name = "silu"
