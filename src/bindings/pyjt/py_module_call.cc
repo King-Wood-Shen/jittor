@@ -305,16 +305,16 @@ PyObject* linear_without_bias(PyObject* module, PyObject* dict, PyObject* x) {
     bool strict_bf16_amp = amp_reg == amp_prefer_bfloat16
         && (a->dtype() == ns_bfloat16 || a->dtype() == ns_float32)
         && (w->dtype() == ns_bfloat16 || w->dtype() == ns_float32);
-    bool existing_native_bf16_dx = amp_reg == 0 && !no_grad
-        && a->dtype() == ns_bfloat16
-        && GET_RAW_PTR(VarHolder, x)->get_requires_grad();
+    // Even a frozen forward can select a different full-reduction GEMM.
+    // Let Linear apply its frontend preference on warm calls as on cold ones.
+    bool native_bf16 = amp_reg == 0 && a->dtype() == ns_bfloat16;
     bool strict_bf16_dw = !no_grad
         && GET_RAW_PTR(VarHolder, weight)->get_requires_grad()
         && (strict_bf16_amp || (amp_reg == 0
             && a->dtype() == ns_bfloat16 && w->dtype() == ns_bfloat16));
     bool full_reduction_forward_scale = a->num * w->shape[0] >= (int64(1) << 18);
     if (cuda_operands
-            && (((strict_bf16_amp || existing_native_bf16_dx) && full_reduction_forward_scale)
+            && (((strict_bf16_amp || native_bf16) && full_reduction_forward_scale)
                 || strict_bf16_dw)
             && bf16_reduction_policy() == BF16_FULL_REDUCTION
             && a->is_contiguous() && w->is_contiguous()

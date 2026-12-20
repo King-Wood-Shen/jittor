@@ -182,7 +182,10 @@ class _Unreplayable(Exception):
 def _spec(value):
     """What has to match for a captured graph to still answer for `value`."""
     if isinstance(value, jt.Var):
-        return ("var", type(value), tuple(value.shape), str(value.dtype))
+        spec = ("var", type(value), tuple(value.shape), str(value.dtype))
+        # A frontend can change the Linear kernel without changing a tensor.
+        policy = getattr(type(value), "_frontend_linear_policy", None)
+        return spec if policy is None else spec + (policy(),)
     if value is None or isinstance(value, (int, float, bool, str)):
         return ("scalar", type(value).__name__, value)
     if type(value) in (tuple, list):

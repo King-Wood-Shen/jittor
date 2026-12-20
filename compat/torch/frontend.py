@@ -42,6 +42,11 @@ def _frontend_blas_preference(cls):
     return context.target_namespace.backends.cuda._preferred_blas_library
 
 
+def _frontend_linear_policy(cls):
+    reduction = _frontend_precision_policy(cls)[2]
+    return (reduction, _frontend_blas_preference(cls) if reduction == 1 else None)
+
+
 def _frontend_conv_policy(cls):
     state = _precision_state.get(cls)
     if state is None:
@@ -359,6 +364,7 @@ def make_tensor_type(backend):
         "_frontend_autograd_policy": 3,
         "_frontend_view_base_ownership": True,
         "_frontend_precision_policy": classmethod(_frontend_precision_policy),
+        "_frontend_linear_policy": classmethod(_frontend_linear_policy),
         "_frontend_blas_preference": classmethod(_frontend_blas_preference),
         "_frontend_conv_policy": classmethod(_frontend_conv_policy),
         "_make_subclass": staticmethod(tensor_make_subclass),
