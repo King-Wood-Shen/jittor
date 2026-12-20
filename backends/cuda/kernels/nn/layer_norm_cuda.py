@@ -465,8 +465,10 @@ def _layer_norm_no_grad_cuda(
             cuda_src=_block_rows_source_scalar(eps_value, hidden, offset_literal, scale_literal),
         )
         return y
-    if (allow_bfloat16 and int(x.numel()) > 0
-            and _supports_bf16_welford(x, hidden, weight, bias)):
+    fp16_affine = hidden == 1024 and all(
+        _jittor_dtype_name(t.dtype) == "float16" for t in (x, weight, bias))
+    if int(x.numel()) > 0 and (fp16_affine or (
+            allow_bfloat16 and _supports_bf16_welford(x, hidden, weight, bias))):
         y = jt.code(x.shape, x.dtype, [x, weight, bias],
                     cuda_header=_BF16_WELFORD_HEADER,
                     cuda_src=_bf16_welford_affine_source(hidden, eps_value))
@@ -496,13 +498,13 @@ _BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n
 
 @functools.lru_cache(maxsize=256)
 def _bf16_welford_affine_source(hidden, eps):
-    """BF16 input, width 1024/1152/4096: FP32 Welford with explicit FMA.
+    """FP32 Welford with explicit FMA for BF16 and 1024-wide FP16 input.
 
-    BF16 rounds differences near halfway values to different outputs when the
+    Low precision rounds differences near halfway values to different outputs when the
     statistics or affine contraction change. Keep the vec4/128-thread reduction
     order of the independently verified Native CUDA reference. This entry is
     restricted to verified input, affine dtype and width combinations; the
-    existing float16/float32, scalar and other-width paths are unchanged.
+    existing float32, scalar and other-width paths are unchanged.
     """
     assert hidden in (1024, 1152, 4096)
     return f"""
