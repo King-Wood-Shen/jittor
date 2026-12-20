@@ -273,11 +273,14 @@ jt_fwd(py::handle q_obj,
                    q.stride(2), k.stride(2), v.stride(2),
                    out, ptrs[3], nullptr, nullptr, softmax_lse, ptrs[4], softmax_scale,
                    is_causal, window_size_left, window_size_right, false);
-    // Dense full-context decoding must retain the official split-KV
-    // allocator, heuristic and combine kernel. Keep the accumulators alive
-    // through the launch; no GQA head reshaping or attention math is added.
+    // Full-context FP16 self-attention can also select split-KV. The
+    // official heuristic controls both occupancy and reduction order.
+    // Keep the accumulators alive through the launch.
     at::Tensor lse_accum, out_accum;
-    if (seqlen_q == 1 && !is_causal && window_size_left < 0 && window_size_right < 0) {
+    const bool fp16_self = q.dtype() == torch::kFloat16 && head_size == 64
+        && num_heads == num_heads_k && seqlen_q > 1 && seqlen_q == seqlen_k;
+    if (!is_causal && window_size_left < 0 && window_size_right < 0
+        && (seqlen_q == 1 || fp16_self)) {
         std::tie(lse_accum, out_accum) = set_params_splitkv(
             params, batch_size, num_heads, head_size, seqlen_k, seqlen_q,
             params.d_rounded, 0.f, 0, get_num_sm(q.get_device()), opts);
