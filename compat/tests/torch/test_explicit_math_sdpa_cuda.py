@@ -166,3 +166,24 @@ def test_wide_math_softmax_reduction_order():
         expected = np.float32(1) / np.nextafter(np.float32(1), np.float32(2))
         assert p.cpu().numpy()[0, 0] == expected
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_short_math_rows_mask_and_gradient():
+    from jittor._runtime.dispatch import try_dispatch
+    with jt.flag_scope(use_cuda=1):
+        before = jt.core.backend_fallback_count()
+        data = np.linspace(-4, 3, 3 * 140, dtype=np.float32).reshape(3, 140)
+        data[0] = -np.inf
+        data[1, 35:] = -np.inf
+        weights = np.linspace(0, 2, data.size, dtype=np.float32).reshape(data.shape)
+        x = jt.array(data).start_grad()
+        prob = try_dispatch("nn.math_softmax_rows", x)
+        assert prob is not None
+        dx = jt.grad((prob * jt.array(weights)).sum(), x)
+        expected = np.exp(data.astype(np.float64))
+        expected[1:] /= expected[1:].sum(axis=-1, keepdims=True)
+        grad = expected * (weights - (expected * weights).sum(axis=-1, keepdims=True))
+        for value, ref in [(prob, expected), (dx, grad)]:
+            np.testing.assert_allclose(value.numpy(), ref, rtol=2e-5, atol=1e-7)
+            np.testing.assert_array_equal(value.numpy()[0], 0)
+        assert jt.core.backend_fallback_count() == before

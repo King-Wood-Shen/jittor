@@ -143,11 +143,15 @@ def _opmath_scope(query):
     )
 
 
-def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False):
+def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False, math_only=False):
     """Softmax over keys, in float32 or wider."""
     query, key = _softmax_precision(query), _softmax_precision(key)
     scores = _product(query * scale, key, trans_b=True)
     scores = _attention_bias(_softmax_precision(scores), attn_mask, is_causal)
+    if math_only:
+        result = try_dispatch("nn.math_softmax_rows", scores)
+        if result is not None:
+            return result
     if math_inference:
         result = try_dispatch("nn.math_softmax_inference", scores)
         if result is not None:
@@ -242,7 +246,8 @@ class _MemoryEfficientAttention(jt.Function):
             return out.cast(query.dtype)
 
     def _probabilities(self, query, key):
-        return _attention_probabilities(query, key, self.attn_mask, self.is_causal, self.scale)
+        return _attention_probabilities(query, key, self.attn_mask, self.is_causal, self.scale,
+                                        math_only=self.math_only)
 
     def grad(self, grad_out):
         query, key, value = self.saved

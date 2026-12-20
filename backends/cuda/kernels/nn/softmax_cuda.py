@@ -553,3 +553,54 @@ if (rows) {
     CHECK(0 == cudaGetLastError());
 }
 """)
+
+class _MathSoftmaxRows(jt.Function):
+    """Use one warp per FP32 row in explicit math attention."""
+
+    def execute(self, scores):
+        self.original = scores
+        return jt.code(scores.shape, scores.dtype, [scores.contiguous()], cuda_src=r"""
+__global__ static void math_rows(const float* scores, float* out, int64_t rows, int width) {
+    int lane = threadIdx.x % 32;
+    int64_t row = int64_t(blockIdx.x) * 4 + threadIdx.x / 32;
+    if (row >= rows) return;
+    scores += row * width;
+    out += row * width;
+    float maximum = -INFINITY;
+    for (int j = lane; j < width; j += 32)
+        maximum = fmaxf(maximum, scores[j]);
+    for (int n = 16; n; n >>= 1)
+        maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffff, maximum, n));
+    if (maximum == -INFINITY) maximum = 0.f;
+    float total = 0.f;
+    for (int j = lane; j < width; j += 32) {
+        float value = expf(scores[j] - maximum);
+        out[j] = value;
+        total += value;
+    }
+    for (int n = 16; n; n >>= 1)
+        total += __shfl_xor_sync(0xffffffff, total, n);
+    if (total == 0.f) total = 1.f;
+    for (int j = lane; j < width; j += 32)
+        out[j] = __fdiv_rn(out[j], total);
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    math_rows<<<(rows+3)/4, 128>>>(in0_p, out0_p, rows, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
+
+    def grad(self, grad):
+        if grad is None:
+            return None
+        p = _MathSoftmaxRows.apply(self.original)
+        return _MathSoftmaxBackward.apply(p, grad.contiguous())
+
+
+@optional_kernel("nn.math_softmax_rows", "cuda", dtypes=("float32",))
+def _math_softmax_rows(scores):
+    if not scores.ndim or not 32 <= scores.shape[-1] <= 1024:
+        return None
+    return _MathSoftmaxRows.apply(scores)
