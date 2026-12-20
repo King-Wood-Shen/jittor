@@ -60,3 +60,13 @@ def test_interpolate_tensor_grid_cuda():
                                         mode="bilinear", align_corners=False)
     assert tuple(y.shape) == (1, 1, 60, 72)
     np.testing.assert_allclose(y.cpu().numpy(), 1., atol=1e-6)
+
+
+def test_public_gradient_norm_helpers():
+    from torch.nn.utils import clip_grads_with_norm_, get_total_norm
+    p = torch.nn.Parameter(torch.ones(2, device="cuda"))
+    p.grad = torch.tensor([3., 4.], device="cuda")
+    norm = get_total_norm([p.grad])
+    assert norm.item() == 5.
+    clip_grads_with_norm_([p], 2.5, norm)
+    np.testing.assert_allclose(p.grad.cpu().numpy(), [1.5, 2.], atol=1e-6)

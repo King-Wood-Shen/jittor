@@ -237,6 +237,8 @@ def _install_nn_extras(nn, registry=None):
     nn.utils = _u
     _clip_grad = _types_nn_utils.ModuleType("torch.nn.utils.clip_grad")
 
+    _u.get_total_norm = _get_total_norm
+    _u.clip_grads_with_norm_ = _clip_grads_with_norm_
     _clip_grad._get_total_norm = _get_total_norm
     _clip_grad._clip_grads_with_norm_ = _clip_grads_with_norm_
     _clip_grad.clip_grad_norm_ = getattr(_u, "clip_grad_norm_", None)
