@@ -151,3 +151,22 @@ def test_inference_autograd_and_autocast_admission_unchanged(boundary,monkeypatc
         # The registered native rule consults Python for active AMP/grad mode.
         with jt.flag_scope(amp_reg=64 if boundary=='autocast' else 0):
             assert select_kernel('nn.rms_norm.inference',x,w,1e-6) is None
+
+
+@pytest.mark.parametrize('rows,hidden', [(1, 896), (30, 2048), (17, 4096)])
+def test_opt_in_fp16_inference_order(rows, hidden, monkeypatch):
+    jt, rms = _runtime()
+    monkeypatch.setattr(rms, '_ORDERED_FP16', True)
+    rng = np.random.RandomState(rows + hidden)
+    values = rng.normal(size=(rows, hidden)).astype(np.float16).astype(np.float32)
+    gamma = rng.uniform(0.25, 2, hidden).astype(np.float16).astype(np.float32)
+    with jt.flag_scope(use_cuda=1, amp_reg=0), jt.no_grad():
+        x = _tensor(jt, values, 'float16')
+        w = _tensor(jt, gamma, 'float16')
+        mean = _tensor(jt, _native_mean_reference(values), 'float32')
+        inv = jt.rsqrt(mean.reshape((rows, 1)) + 1e-6)
+        expected = (x.float32() * inv).float16() * w
+        np.testing.assert_array_equal(_host(rms._rms_norm_cuda(x, w)), _host(expected))
+        backing = _tensor(jt, np.repeat(values, 2, axis=1), 'float16')
+        from jittor._runtime.dispatch import select_kernel
+        assert select_kernel('nn.rms_norm.inference', backing[:, ::2], w, 1e-6) is None

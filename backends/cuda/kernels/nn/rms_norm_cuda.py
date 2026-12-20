@@ -2,6 +2,7 @@
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
 import math
+import os
 
 import jittor as jt
 from jittor._runtime.core_api import _output_requires_grad, _stop_grad_outputs
@@ -112,14 +113,14 @@ _RMS_NORM_SOURCE = r"""
 
 
 # Contiguous FP32 mean's vector-four reduction order (PyTorch 2.11
-# aten/native/cuda/Reduce.cuh). The inputs are BF16, but squaring and every
+# aten/native/cuda/Reduce.cuh). The inputs are BF16 or FP16, but squaring and every
 # accumulation are FP32. Rows share a block; they never share a reduction.
 # The four-argument source factory is also used by the native Module shortcut:
 # choose row-dependent launch dimensions in CUDA host code, not its source key.
 # CodeOp lifts leading device functions only: keep preprocessor guards inside
 # the function and use the type support already provided by common headers.
 _BF16_RMS_NORM_SOURCE = r"""
-    __global__ static void rms_norm_bf16_ordered(
+    __global__ static void rms_norm_ordered(
             const in0_type* x, const in1_type* gamma, out0_type* y, int rows) {
     #if !defined(IS_ROCM) && !defined(IS_COREX)
         const int lane = threadIdx.x;
@@ -177,7 +178,8 @@ _BF16_RMS_NORM_SOURCE = r"""
 _ORDERED_RMS_LAUNCH = r"""
     int rows = in0->num / %(hidden_size)d;
     #if !defined(IS_ROCM) && !defined(IS_COREX)
-    if (std::is_same<in0_type, bfloat16>::value
+    if ((std::is_same<in0_type, bfloat16>::value
+            || (%(ordered_fp16)d && sizeof(in0_type) == 2))
             && %(hidden_size)d >= 128 && %(hidden_size)d %% 4 == 0) {
         // Pin the continuous F32 mean's block geometry while deriving it from
         // this call's actual row count, including a single-token decode.
@@ -188,7 +190,7 @@ _ORDERED_RMS_LAUNCH = r"""
         int width = column_power < 32 ? column_power : 32;
         int height = row_power < 512 / width ? row_power : 512 / width;
         width = column_power < 512 / height ? column_power : 512 / height;
-        rms_norm_bf16_ordered<<<(rows + height - 1) / height, dim3(width, height)>>>(
+        rms_norm_ordered<<<(rows + height - 1) / height, dim3(width, height)>>>(
             in0_p, in1_p, out0_p, rows);
     } else
     #endif
@@ -198,8 +200,10 @@ _ORDERED_RMS_LAUNCH = r"""
     CHECK(0 == cudaGetLastError());
     """
 
-# Leave the legacy kernel and its numerical expressions intact for FP16/FP32
-# and non-vectorizable BF16. The output dtype selects the BF16-only branch.
+# Read once before either Python or native module dispatch caches a source.
+# JT_CUDA_ORDERED_FP16_RMS=1 opts FP16 inference into vector-four FP32
+# reductions. The contract only admits FP16, BF16 and FP32 inputs.
+_ORDERED_FP16 = os.environ.get("JT_CUDA_ORDERED_FP16_RMS") == "1"
 _RMS_NORM_CUDA_SOURCE = _BF16_RMS_NORM_SOURCE + _RMS_NORM_SOURCE.replace(
     r"""    int rows = in0->num / %(hidden_size)d;
     rms_norm<<<rows, %(threads)d>>>(in0_p, in1_p, out0_p);
@@ -211,7 +215,9 @@ _RMS_CUDA_BUILD = bool(getattr(jt.compiler, "is_cuda", False))
 
 
 def _rms_norm_inference_layout_supported(x, gamma):
-    return (not _RMS_CUDA_BUILD or _jittor_dtype_name(x.dtype) != "bfloat16"
+    dtype = _jittor_dtype_name(x.dtype)
+    ordered = dtype == "bfloat16" or (_ORDERED_FP16 and dtype == "float16")
+    return (not _RMS_CUDA_BUILD or not ordered
             or (x._storage_is_contiguous() and gamma._storage_is_contiguous()))
 
 
@@ -222,6 +228,7 @@ def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
     builds the same operator from, so the two cannot drift apart.
     """
     return cached_source(_RMS_NORM_CUDA_SOURCE, {
+        "ordered_fp16": int(_ORDERED_FP16),
         "epsilon": epsilon_value,
         "hidden_size": hidden_size,
         "threads": threads,

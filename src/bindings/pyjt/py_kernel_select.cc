@@ -274,6 +274,9 @@ Verdict evaluate(const NativeRule& rule, PyObject* args, PyObject* kwargs) {
     // Match the BF16 inference provider's real-layout guard, including the
     // native Module shortcut that uses this rule without calling Python.
 #if defined(HAS_CUDA) && !defined(IS_ROCM) && !defined(IS_COREX)
+    // The FP16 layout contract depends on the provider's import-time policy.
+    if (x->dtype() == ns_float16 && (!x->is_contiguous() || !gamma->is_contiguous()))
+        return unknown;
     if (x->dtype() == ns_bfloat16 && (!x->is_contiguous() || !gamma->is_contiguous()))
         return declines;
 #endif
