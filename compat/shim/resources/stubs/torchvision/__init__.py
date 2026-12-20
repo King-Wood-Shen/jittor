@@ -328,12 +328,14 @@ class Normalize:
 
     def __call__(self, tensor):
         # tensor: (C,H,W) or (B,C,H,W) jittor Var / array.
-        import numpy as _np
+        import torch
         t = tensor if isinstance(tensor, _jt.Var) else _jt.array(tensor)
-        t = t.float32()
+        if _jittor_dtype_name(t.dtype) not in ("float16", "bfloat16", "float32", "float64"):
+            t = t.float32()
+        # Channel statistics must follow the input's precision and placement.
         c = t.shape[-3]
-        m = _jt.array(_np.asarray(self.mean, dtype=_np.float32)).reshape((c, 1, 1))
-        s = _jt.array(_np.asarray(self.std, dtype=_np.float32)).reshape((c, 1, 1))
+        m = torch.as_tensor(self.mean, dtype=t.dtype, device=t.device).reshape(c, 1, 1)
+        s = torch.as_tensor(self.std, dtype=t.dtype, device=t.device).reshape(c, 1, 1)
         return (t - m) / s
 
     def __repr__(self):
