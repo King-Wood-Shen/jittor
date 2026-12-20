@@ -476,14 +476,14 @@ class _Bfloat16RmsSquare(jt.Function):
             return (gradient * 2) * self.original_input
 
 
-def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
+def _supports_bfloat16_rms_inputs(x, gamma, epsilon):
     from jittor._core.dtypes import dtype_name
     if not (isinstance(x, jt.Var) and isinstance(gamma, jt.Var)
             and bool(getattr(jt.compiler, "is_cuda", False))
             and jt.flags.use_cuda and not jt.flags.no_grad
             and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
             and dtype_name(x.dtype) == dtype_name(gamma.dtype) == "bfloat16"
-            and bool(x.requires_grad) and not bool(gamma.requires_grad)
+            and bool(x.requires_grad)
             and x._storage_is_contiguous() and gamma._storage_is_contiguous()):
         return False
     # Dispatch checks the shared actual device; reject explicit host operands
@@ -503,11 +503,30 @@ def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
                 and math.isfinite(eps) and eps > 0.0)
 
 
+def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
+    return _supports_bfloat16_rms_inputs(x, gamma, epsilon) and not gamma.requires_grad
+
+
+def _supports_trainable_bfloat16_rms(x, gamma, epsilon=1e-6):
+    return _supports_bfloat16_rms_inputs(x, gamma, epsilon) and bool(gamma.requires_grad)
+
+
 @optional_kernel("nn.rms_norm.training", "cuda", dtypes=("bfloat16",),
                  supports=_supports_bfloat16_rms_training, priority=10)
 def _bfloat16_rms_norm_training_cuda(x, gamma, epsilon=1e-6):
+    return _ordered_bfloat16_rms(x, gamma, epsilon)
+
+
+@optional_kernel("nn.rms_norm.training", "cuda", dtypes=("bfloat16",),
+                 supports=_supports_trainable_bfloat16_rms, priority=11)
+def _trainable_bfloat16_rms_cuda(x, gamma, epsilon=1e-6):
+    return _ordered_bfloat16_rms(x, gamma, epsilon)
+
+
+def _ordered_bfloat16_rms(x, gamma, epsilon):
     # Preserve HF's FP32 square/mean/epsilon, direct reciprocal square root,
-    # then the BF16 normalized-value cut before the frozen affine multiply.
+    # then the BF16 normalized-value cut before the affine multiply. Keep gamma in
+    # the graph so its broadcast reduction uses the rounded activation.
     with jt.flag_scope(amp_reg=0):
         wide = x.float32()
         mean = _OrderedBf16Mean.apply(_Bfloat16RmsSquare.apply(wide))
