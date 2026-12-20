@@ -2,6 +2,8 @@
 
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
+import os
+
 import jittor as jt
 from jittor._runtime.dispatch import native_rule, register_kernel, select_kernel
 from jittor._runtime.backend_libraries import get_library_ops
@@ -572,6 +574,15 @@ def _matmul_kernel_dispatch(op, a, b, trans_a, trans_b):
     return kernel(a, b, trans_a, trans_b)
 
 
+def _pack_bf16_bmm(a, b):
+    # A transposed view and a packed batch can select different GEMM
+    # reductions. Keep the materialized layout opt-in for inference.
+    return (jt.flags.no_grad and jt.flags.use_cuda
+            and os.environ.get("JT_CUDA_PACK_BF16_BMM") == "1"
+            and _jittor_dtype_name(a.dtype) == _jittor_dtype_name(b.dtype) == "bfloat16"
+            and a.placement_backend != 0 and b.placement_backend != 0)
+
+
 def _transpose_base_last2(x):
     query = getattr(x, "_is_last2_transpose_view", None)
     if query is not None and query():
@@ -712,6 +723,8 @@ def matmul(a, b):
             # a: [..., n, m], b: [..., m, k], c:[..., n, k]
             a_base = _transpose_base_last2(a)
             b_base = _transpose_base_last2(b)
+            if (a_base is not None or b_base is not None) and _pack_bf16_bmm(a, b):
+                a_base = b_base = None
             aa = a_base if a_base is not None else a
             bb = b_base if b_base is not None else b
             trans_a, trans_b = a_base is not None, b_base is not None
