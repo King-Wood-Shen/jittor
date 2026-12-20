@@ -854,6 +854,8 @@ def _supports_full_reduction_bf16_backward(x, weight, bias):
 class _FullReductionBf16Linear(jt.Function):
     """Lt bias epilogue and full-reduction adjoints; native bias rule."""
 
+    classic_adjoints = False
+
     def execute(self, x, weight, bias):
         self.precision_snapshot = jt.core._get_float32_precision()
         self.saved = (x, weight, bias)
@@ -883,7 +885,10 @@ class _FullReductionBf16Linear(jt.Function):
                 wide = grad.float32()
                 gemm_grad = wide.bfloat16().contiguous()
                 ops = self.cublas_ops
-                if self.wants[0]:
+                if self.wants[0] and self.classic_adjoints:
+                    dx = ops.cublas_matmul(
+                        gemm_grad, weight.contiguous(), False, False, False).reshape(x.shape)
+                elif self.wants[0]:
                     # The same strict product as the biasless Linear owns dX.
                     # Bias participates only in forward and its original sum;
                     # no zero-bias GEMM or alternate bias rule is added.
@@ -893,8 +898,12 @@ class _FullReductionBf16Linear(jt.Function):
                     dx = dx.reshape(x.shape)
                 else:
                     dx = None
-                dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x) \
-                    if self.wants[1] else None
+                dw = None
+                if self.wants[1]:
+                    if self.classic_adjoints:
+                        dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x, classic=True)
+                    else:
+                        dw = _full_reduction_bf16_weight_adjoint(gemm_grad, x)
                 db = wide.sum(tuple(range(wide.ndim - 1))).cast(bias.dtype) \
                     if self.wants[2] else None
         finally:
@@ -904,6 +913,12 @@ class _FullReductionBf16Linear(jt.Function):
             finally:
                 core._reset_tensor_frontend_type(frontend_token)
         return dx, dw, db
+
+
+class _ClassicBiasAdjoints(_FullReductionBf16Linear):
+    """Keep the fused bias epilogue and capture classic GEMM for backward."""
+
+    classic_adjoints = True
 
 
 def _supports_full_reduction_bf16_biasless(x, weight, *, require_forward_scale=True):
@@ -1158,6 +1173,11 @@ def lt_linear_cuda(x, weight, bias):
     if _supports(x, weight, bias):
         return _lt_linear_forward(x, weight, bias)
     if _supports_full_reduction_bf16_backward(x, weight, bias):
+        # This branch requires full reduction with split-K permitted. With
+        # explicit classic cuBLAS the two backward products have no bias.
+        preference = getattr(type(x), "_frontend_blas_preference", None)
+        if preference is not None and preference() == "cublas":
+            return _ClassicBiasAdjoints.apply(x, weight, bias)
         return _FullReductionBf16Linear.apply(x, weight, bias)
     return None
 
