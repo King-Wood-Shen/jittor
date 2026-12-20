@@ -60,6 +60,20 @@ class NativeOperation:
         import jittor
         context = get_install_context(jittor)
         implementation = context.state["native_torch_operations"][self._operation_key]
+        # A zero-dimensional float has lower promotion priority than
+        # a dimensioned float. Compare in the result dtype, not after.
+        if self._operation_key in ("maximum", "minimum") and len(args) == 2:
+            a, b = args
+            var = context.state["Var"]
+            if (isinstance(a, var) and isinstance(b, var)
+                    and (a.ndim == 0) != (b.ndim == 0)
+                    and _dtype_name(a.dtype) != _dtype_name(b.dtype)):
+                from .installers.core import result_type
+                from .types import _dtype_to_str
+                dtype = _dtype_to_str(result_type(a, b))
+                if dtype in ("float16", "bfloat16", "float32", "float64"):
+                    args = tuple(x if _dtype_name(x.dtype) == dtype else x.cast(dtype)
+                                 for x in (a, b))
         promoted_integer_sqrt = False
         # Torch promotes integer sqrt inputs to the default floating dtype.
         # Jittor's native unary inference promotes int64 to float64, which

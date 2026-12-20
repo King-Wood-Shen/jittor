@@ -62,3 +62,14 @@ def test_normal_quantile_cuda():
     assert values.device.type == "cuda"
     np.testing.assert_allclose(values.cpu().numpy(), [-0.02346925, 2., 4.02346925], atol=1e-6)
     np.testing.assert_allclose(dist.cdf(values).cpu().numpy(), p.cpu().numpy(), atol=1e-6)
+
+
+def test_extrema_zero_dimensional_float_promotion():
+    x = torch.tensor([0., 1.], dtype=torch.bfloat16, device="cuda")
+    e = torch.tensor(1e-5, dtype=torch.float32, device="cuda")
+    for op in (torch.maximum, torch.minimum):
+        for a, b in ((x, e), (e, x)):
+            out = op(a, b)
+            assert out.dtype == torch.bfloat16
+            assert torch.equal(out, op(x, e.bfloat16()))
+        assert op(x, e.reshape(1)).dtype == torch.float32
