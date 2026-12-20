@@ -11,7 +11,7 @@ from jittor._runtime.dispatch import dispatch_context, native_rule, optional_ker
 
 def _supports_bf16_welford(x, hidden, weight, bias):
     """Verified CUDA inference layouts for BF16 input and FP32 accumulation."""
-    if hidden not in (1024, 1152, 3584, 4096) or not all(
+    if hidden not in (1024, 1152, 3584, 4096, 4608) or not all(
             isinstance(v, jt.Var) for v in (x, weight, bias)):
         return False
     affine_dtype = _jittor_dtype_name(weight.dtype)
@@ -496,7 +496,7 @@ _BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n
 
 @functools.lru_cache(maxsize=256)
 def _bf16_welford_affine_source(hidden, eps):
-    """BF16 input, width 1024/1152/3584/4096: FP32 Welford with explicit FMA.
+    """BF16 input, width 1024/1152/3584/4096/4608: FP32 Welford with explicit FMA.
 
     BF16 rounds differences near halfway values to different outputs when the
     statistics or affine contraction change. Keep the vec4/128-thread reduction
@@ -504,7 +504,7 @@ def _bf16_welford_affine_source(hidden, eps):
     restricted to verified input, affine dtype and width combinations; the
     existing float16/float32, scalar and other-width paths are unchanged.
     """
-    assert hidden in (1024, 1152, 3584, 4096)
+    assert hidden in (1024, 1152, 3584, 4096, 4608)
     return f"""
     __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
             jt_ln_bf16_state s, float value) {{

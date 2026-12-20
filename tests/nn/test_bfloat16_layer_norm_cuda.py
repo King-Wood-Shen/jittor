@@ -151,7 +151,7 @@ def test_cuda_bfloat16_layer_norm_linear_loss_mixed_hvp():
     assert jt.core.backend_fallback_count() == initial
 
 
-@pytest.mark.parametrize("width,fp32_affine", [(1152, True), (1152, False), (3584, False)])
+@pytest.mark.parametrize("width,fp32_affine", [(1152, True), (1152, False), (3584, False), (4608, False)])
 def test_cuda_bfloat16_layer_norm_affine_inference(width, fp32_affine):
     import jittor as jt
     _cuda(jt)
