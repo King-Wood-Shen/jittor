@@ -68,3 +68,41 @@ def test_math_softmax_gradient_rounding_and_adjoint():
         dx, dy = jt.grad(result.sum(), [x, y])
         np.testing.assert_allclose(dx.numpy(), -np.broadcast_to(row, p.shape), atol=2e-6)
         np.testing.assert_allclose(dy.numpy(), np.zeros_like(g), atol=2e-6)
+
+
+def test_bf16_math_grouped_causal_attention():
+    backend = torch.backends.cuda
+    names = ("flash", "mem_efficient", "math", "cudnn")
+    saved = {n: getattr(backend, n + "_sdp_enabled")() for n in names}
+    initial = jt.core.backend_fallback_count()
+    try:
+        for n in names:
+            getattr(backend, "enable_" + n + "_sdp")(n == "math")
+        with jt.flag_scope(use_cuda=1):
+            def leaf(heads):
+                return torch.tensor([heads], dtype=torch.bfloat16, device="cuda",
+                                    requires_grad=True)
+
+            def check(t, heads):
+                assert t.is_cuda and t.dtype == torch.bfloat16
+                np.testing.assert_array_equal(t.detach().float().cpu().numpy(), [heads])
+
+            zeros = [[0., 0.], [0., 0.]]
+            q = leaf([zeros] * 14)
+            k = leaf([[[0., 0.], [1., 0.]]] * 2)
+            v = leaf([[[0., 0.], [4., 0.]], [[0., 0.], [8., 0.]]])
+            assert _bf16_math_requested(q, k, v, None, 0., 1., True)
+            assert not _bf16_math_requested(q, k, v, None, 0., 1., False)
+            assert not _bf16_math_requested(q[:, :3], k, v, None, 0., 1., True)
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q, k, v, is_causal=True, enable_gqa=True, scale=1.)
+            # Each second token weights the two values equally.
+            check(out, [[[0., 0.], [x, 0.]] for x in [2.] * 7 + [4.] * 7])
+            out.sum().backward()
+            check(q.grad, [[[0., 0.], [x, 0.]] for x in [1.] * 7 + [2.] * 7])
+            check(k.grad, [zeros] * 2)
+            check(v.grad, [[[10.5, 10.5], [3.5, 3.5]]] * 2)
+    finally:
+        for n, flag in saved.items():
+            getattr(backend, "enable_" + n + "_sdp")(flag)
+    assert jt.core.backend_fallback_count() == initial

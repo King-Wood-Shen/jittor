@@ -348,7 +348,7 @@ _dispatch_state = [_dispatch_module]
 def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
     from ..cuda.api import _SDP_BACKEND_FLAGS as flags
     if (flags["flash"] or flags["mem_efficient"] or flags["cudnn"]
-            or not flags["math"] or gqa or dropout or not jt.flags.use_cuda):
+            or not flags["math"] or dropout or not jt.flags.use_cuda):
         return False
     if scale is not None and type(scale) not in (int, float):
         return False
@@ -358,7 +358,10 @@ def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
     return (all(isinstance(t, jt.Var) and t.ndim == 4 and t.is_cuda
                 and _jittor_dtype_name(t.dtype) == "bfloat16"
                 for t in (query, key, value))
-            and query.shape[:2] == key.shape[:2] == value.shape[:2]
+            and query.shape[0] == key.shape[0] == value.shape[0]
+            and key.shape[1] == value.shape[1] > 0
+            and (query.shape[1] == key.shape[1]
+                 or (gqa and query.shape[1] > 0 and query.shape[1] % key.shape[1] == 0))
             and query.shape[-1] == key.shape[-1] > 0
             and key.shape[-2] == value.shape[-2])
 
@@ -368,7 +371,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
                                  scale=None, enable_gqa=False, **kw):
     del kw
     if _bf16_math_requested(query, key, value, attn_mask, dropout_p, scale, enable_gqa):
-        from jittor.nn.functional.attention import _ExplicitMathAttention, _opmath_scope
+        from jittor.nn.functional.attention import _ExplicitMathAttention, _expand_heads, _opmath_scope
         # Match Torch math SDPA's split scaling in FP32. Selecting this
         # path before the cached route also excludes fused FP32 kernels.
         factor = 1.0 / _math.sqrt(query.shape[-1]) if scale is None else scale
@@ -377,8 +380,13 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
         with _opmath_scope(query):
             q = query.float32() * (-root if factor < 0 else root)
             k = key.float32() * root
+            v = value.float32()
+            if enable_gqa:
+                # Reduce repeated head gradients in FP32 before casting back to BF16.
+                k = _expand_heads(q, k, "key")
+                v = _expand_heads(q, v, "value")
             out = _ExplicitMathAttention.apply(
-                q, k, value.float32(), attn_mask, bool(is_causal), 1.0)
+                q, k, v, attn_mask, bool(is_causal), 1.0)
             return _compatibility_owner(jt).as_tensor(out.cast(query.dtype))
     if causal_mask_rewrite(query, key, attn_mask, is_causal):
         # The mask states exactly what `is_causal` states, and every backend
