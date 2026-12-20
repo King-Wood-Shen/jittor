@@ -384,6 +384,30 @@ class TestTypePromotion(Base):
             self.assertEqual(dts(xf + 1), "float32", dev)      # float tensor + py int
         both_devices(body)
 
+    def test_integer_times_python_float_rounds_before_opmath(self):
+        def body(dev):
+            old = torch.get_default_dtype()
+            try:
+                vals = np.array([0, 1, 257, 263, 513, 711, 2049, 3075], dtype=np.int64)
+                scale = -0.00271987
+                for dtype in (torch.bfloat16, torch.float16):
+                    torch.set_default_dtype(dtype)
+                    rounded = (bfloat16_round if dtype == torch.bfloat16
+                               else lambda a: a.astype(np.float16).astype(np.float32))
+                    expected = rounded(rounded(vals) * np.float32(scale))
+                    ids = torch.tensor(vals, device=dev, dtype=torch.int64)
+                    for result in (ids * scale, scale * ids, torch.mul(ids, scale)):
+                        self.assertEqual(result.dtype, dtype)
+                        self.assertEqual(result.is_cuda, ids.is_cuda)
+                        self.assertFalse(result.requires_grad)
+                        self.ae(result.float().cpu().numpy(), expected, dev)
+                    y = torch.exp(result)
+                    self.assertEqual(y.dtype, dtype)
+                    self.ae(y.float().cpu().numpy(), rounded(np.exp(expected)), dev)
+            finally:
+                torch.set_default_dtype(old)
+        both_devices(body)
+
     def test_python_float_keeps_bfloat16_tensor_dtype(self):
         source = np.array([1.0, -2.0, 3.5, -7.25], dtype=np.float32)
         source_bf = bfloat16_round(source)

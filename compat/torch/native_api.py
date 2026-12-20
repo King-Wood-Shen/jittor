@@ -94,6 +94,19 @@ class NativeOperation:
         with tensor_frontend(context.state["Var"], device=device, like=like):
             if isinstance(implementation, type) and issubclass(implementation, context.native_backend.Function):
                 implementation = implementation()
+            if self._operation_key in ("mul", "multiply") and len(args) == 2 and not kwargs:
+                left, right = args
+                if isinstance(left, context.state["Var"]) and type(right) is float:
+                    return left * right
+            if self._operation_key == "exp" and len(args) == 1 and not kwargs:
+                value = args[0]
+                if isinstance(value, context.state["Var"]) and _dtype_name(value.dtype) in ("float16", "bfloat16"):
+                    from .amp import autocast_is_enabled
+                    # CUDA autocast requests FP32 exp. Outside autocast keep
+                    # the operand dtype, including the output used by backward.
+                    if not (value.is_cuda and autocast_is_enabled("cuda")):
+                        with jittor.flag_scope(amp_reg=jittor.amp_flags.keep_white):
+                            return implementation(value)
             if promoted_integer_sqrt:
                 with jittor.flag_scope(amp_reg=1):
                     return implementation(*args, **kwargs)

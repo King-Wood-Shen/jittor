@@ -1781,17 +1781,26 @@ _FAST_BINARY_OPERATORS = ('__add__', '__radd__', '__sub__', '__rsub__',
                           '__mul__', '__rmul__', '__truediv__', '__rtruediv__')
 
 
-def _bfloat_python_float_mul(self, other):
+def _low_precision_python_float_mul(self, other):
     if type(other) is not float:
         return None
-    native_api = get_install_context(_owner.jt).state["tensor_native_api"]
-    if _own_dtype_name(self, native_api) != "bfloat16":
+    context = get_install_context(_owner.jt)
+    native_api = context.state["tensor_native_api"]
+    own = _own_dtype_name(self, native_api)
+    if own == "bfloat16":
+        target = own
+    elif own in ("int8", "int16", "int32", "int64", "uint8", "bool"):
+        target = _owner._dtype_to_str(context.target_namespace.result_type(self, other))
+        if target not in ("bfloat16", "float16"):
+            return None
+    else:
         return None
-    # Torch keeps the result in BF16 but computes with a float32 Python scalar.
-    # Native BF16 * float first rounds the scalar to BF16, changing attention
-    # scores at BF16 halfway points before the following softmax.
-    wide = self.cast("float32")
-    return _binary_native('__mul__', wide, other, native_api).cast("bfloat16")
+    # Integer values round to the promoted dtype before opmath. The wrapped
+    # Python scalar instead enters the multiplication at float32 precision.
+    with _owner.jt.flag_scope(amp_reg=0):
+        value = self if target == own else self.cast(target)
+        wide = _binary_native('__mul__', value.cast("float32"), other, native_api)
+        return wide.cast(target)
 
 
 def _tensor_add_dispatch(self, other):
@@ -1860,7 +1869,7 @@ def _tensor_rsub(self, other):
 
 
 def _tensor_mul(self, other):
-    half_scalar = _bfloat_python_float_mul(self, other)
+    half_scalar = _low_precision_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
     if (isinstance(other, _NativeVar)
@@ -1885,7 +1894,7 @@ def _tensor_mul(self, other):
 
 
 def _tensor_rmul(self, other):
-    half_scalar = _bfloat_python_float_mul(self, other)
+    half_scalar = _low_precision_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
     if type(other) in (int, float) and _preserve_autocast_arithmetic():
