@@ -385,7 +385,7 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
                 # Reduce repeated head gradients in FP32 before casting back to BF16.
                 k = _expand_heads(q, k, "key")
                 v = _expand_heads(q, v, "value")
-            out = _ExplicitMathAttention.apply(
+            out = _ExplicitMathAttention.forward_or_apply(
                 q, k, v, attn_mask, bool(is_causal), 1.0)
             return _compatibility_owner(jt).as_tensor(out.cast(query.dtype))
     if causal_mask_rewrite(query, key, attn_mask, is_causal):

@@ -106,3 +106,44 @@ def test_bf16_math_grouped_causal_attention():
         for n, flag in saved.items():
             getattr(backend, "enable_" + n + "_sdp")(flag)
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_wide_math_inference():
+    from jittor._runtime.dispatch import try_dispatch
+
+    backend = torch.backends.cuda
+    names = ("flash", "mem_efficient", "math", "cudnn")
+    saved = {n: getattr(backend, n + "_sdp_enabled")() for n in names}
+    initial = jt.core.backend_fallback_count()
+    try:
+        for name in names:
+            getattr(backend, "enable_" + name + "_sdp")(name == "math")
+        with jt.flag_scope(use_cuda=1), torch.no_grad():
+            for width in (1024, 1025, 2880, 4096, 4097):
+                scores = np.full((3, width), -np.inf, np.float32)
+                scores[0, [0, -1]] = 5.
+                scores[2, :] = np.linspace(-15., 15., width)
+                x = torch.tensor(scores, device="cuda", dtype=torch.float32)
+                result = try_dispatch("nn.math_softmax_inference", x)
+                if width in (1024, 4097):
+                    assert result is None
+                    continue
+                assert result is not None and result.is_cuda
+                values = result.float().cpu().numpy()
+                expected = np.zeros_like(scores)
+                expected[0, [0, -1]] = .5
+                e = np.exp(scores[2].astype(np.float64) - 15.)
+                expected[2] = e / e.sum()
+                np.testing.assert_allclose(values, expected, rtol=2e-6, atol=1e-9)
+            q = torch.zeros((1, 1, 2, 8), device="cuda", dtype=torch.bfloat16)
+            k = torch.zeros((1, 1, 1025, 8), device="cuda", dtype=torch.bfloat16)
+            mask = torch.tensor([[True] * 1025, [False] * 1025], device="cuda", dtype=torch.bool)
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q, k, torch.ones_like(k), attn_mask=mask)
+            assert out.is_cuda and out.dtype == torch.bfloat16
+            np.testing.assert_array_equal(out.float().cpu().numpy(),
+                                          [[[[1.] * 8, [0.] * 8]]])
+    finally:
+        for name, flag in saved.items():
+            getattr(backend, "enable_" + name + "_sdp")(flag)
+    assert jt.core.backend_fallback_count() == initial

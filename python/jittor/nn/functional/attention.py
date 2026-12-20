@@ -143,11 +143,15 @@ def _opmath_scope(query):
     )
 
 
-def _attention_probabilities(query, key, attn_mask, is_causal, scale):
+def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False):
     """Softmax over keys, in float32 or wider."""
     query, key = _softmax_precision(query), _softmax_precision(key)
     scores = _product(query * scale, key, trans_b=True)
     scores = _attention_bias(_softmax_precision(scores), attn_mask, is_causal)
+    if math_inference:
+        result = try_dispatch("nn.math_softmax_inference", scores)
+        if result is not None:
+            return result
     top = scores.max([-1], keepdims=True)
     top = jt.ternary(jt.isinf(top), jt.zeros_like(top), top)
     weights = (scores - top).exp()
@@ -255,6 +259,14 @@ class _MemoryEfficientAttention(jt.Function):
 
 class _ExplicitMathAttention(_MemoryEfficientAttention):
     math_only = True
+
+    @classmethod
+    def forward_or_apply(cls, query, key, value, mask, causal, scale):
+        if not 1024 < key.shape[-2] <= 4096 or _output_requires_grad(query, key, value, mask):
+            return cls.apply(query, key, value, mask, causal, scale)
+        probabilities = _attention_probabilities(
+            query, key, mask, causal, scale, math_inference=True)
+        return _product(probabilities, value)
 
 
 def _expand_heads(query, tensor, name):

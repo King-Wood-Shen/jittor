@@ -501,3 +501,53 @@ def _math_softmax_backward(p, g):
     if p.shape != g.shape or not p.ndim or not 32 <= p.shape[-1] <= 1024:
         return None
     return _MathSoftmaxBackward.apply(p, g)
+
+
+@optional_kernel("nn.math_softmax_inference", "cuda", dtypes=("float32",))
+def _math_softmax_inference(scores):
+    """Use scalar loads and descending warp reductions for wide FP32 attention."""
+    if not scores.ndim or not 1024 < scores.shape[-1] <= 4096:
+        return None
+    return jt.code(scores.shape, scores.dtype, [scores], cuda_src=r"""
+__global__ void wide_math_softmax(const float* x, float* y, int width) {
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    const int64_t start = int64_t(blockIdx.x) * width;
+    __shared__ float part[8];
+    __shared__ float total;
+    float m = -INFINITY;
+    for (int j = threadIdx.x; j < width; j += 256)
+        m = fmaxf(m, x[start + j]);
+    for (int i = 16; i; i >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
+    if (!lane) part[warp] = m;
+    __syncthreads();
+    m = part[lane % 8];
+    for (int i = 4; i; i >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
+    __syncthreads();
+    // A fully masked row has zero weight. Keep NaNs visible.
+    if (m == -INFINITY) m = 0.0f;
+    float local = 0.0f;
+    for (int j = threadIdx.x; j < width; j += 256)
+        local = __fadd_rn(local, expf(x[start + j] - m));
+    for (int i = 16; i; i >>= 1)
+        local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
+    if (!lane) part[warp] = local;
+    __syncthreads();
+    if (!warp) {
+        local = part[lane % 8];
+        for (int i = 4; i; i >>= 1)
+            local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
+        if (!lane) total = local;
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < width; j += 256)
+        y[start + j] = total == 0.0f ? 0.0f : __fdiv_rn(expf(x[start + j] - m), total);
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    wide_math_softmax<<<rows, 256>>>(in0_p, out0_p, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
