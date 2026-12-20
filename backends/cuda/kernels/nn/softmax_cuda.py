@@ -457,3 +457,99 @@ def _softmax_v1(a, log=False, zero_all_neg_inf=False, dim=-1):
 
 def softmax_v1(a, log=False, zero_all_neg_inf=False):
     return _softmax_v1(a, log=log, zero_all_neg_inf=zero_all_neg_inf)
+
+
+class _MathSoftmaxBackward(jt.Function):
+    """Compute a rounded probability product followed by one fused subtraction."""
+
+    def execute(self, p, g):
+        self.saved = p, g
+        return jt.code(p.shape, p.dtype, [p, g], cuda_src=r"""
+__global__ void math_softmax_grad(const float* p, const float* g, float* dx,
+                                  int64_t rows, int width) {
+    int lane = threadIdx.x % 32;
+    int64_t row = int64_t(blockIdx.x) * 4 + threadIdx.x / 32;
+    if (row >= rows) return;
+    int64_t base = row * width;
+    float sum = 0.0f;
+    for (int j = lane; j < width; j += 32)
+        sum += __fmul_rn(p[base+j], g[base+j]);
+    for (int step = 16; step > 0; step >>= 1)
+        sum += __shfl_xor_sync(0xffffffff, sum, step);
+    for (int j = lane; j < width; j += 32) {
+        float value = p[base+j];
+        dx[base+j] = __fmaf_rn(-value, sum, __fmul_rn(value, g[base+j]));
+    }
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    math_softmax_grad<<<(rows+3)/4, 128>>>(in0_p, in1_p, out0_p, rows, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
+
+    def grad(self, upstream):
+        p, g = self.saved
+        centered = upstream - (upstream * p).sum([-1], keepdims=True)
+        return (centered * g - upstream * (p * g).sum([-1], keepdims=True),
+                centered * p)
+
+
+@optional_kernel("nn.math_softmax_backward", "cuda", dtypes=("float32",))
+def _math_softmax_backward(p, g):
+    if p.shape != g.shape or not p.ndim or not 32 <= p.shape[-1] <= 1024:
+        return None
+    return _MathSoftmaxBackward.apply(p, g)
+
+
+@optional_kernel("nn.math_softmax_inference", "cuda", dtypes=("float32",))
+def _math_softmax_inference(scores):
+    """Use scalar loads and descending warp reductions for wide FP32 attention."""
+    if not scores.ndim or not 1024 < scores.shape[-1] <= 4096:
+        return None
+    return jt.code(scores.shape, scores.dtype, [scores], cuda_src=r"""
+__global__ void wide_math_softmax(const float* x, float* y, int width) {
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    const int64_t start = int64_t(blockIdx.x) * width;
+    // One partial per warp. A shorter block changes FP32 summation order
+    // on dense masks even when windowed attention agrees.
+    __shared__ float part[32];
+    __shared__ float total;
+    float m = -INFINITY;
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
+        m = fmaxf(m, x[start + j]);
+    for (int i = 16; i; i >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
+    if (!lane) part[warp] = m;
+    __syncthreads();
+    m = part[lane];
+    for (int i = 16; i; i >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
+    __syncthreads();
+    // A fully masked row has zero weight. Keep NaNs visible.
+    if (m == -INFINITY) m = 0.0f;
+    float local = 0.0f;
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
+        local = __fadd_rn(local, expf(x[start + j] - m));
+    for (int i = 16; i; i >>= 1)
+        local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
+    if (!lane) part[warp] = local;
+    __syncthreads();
+    if (!warp) {
+        local = part[lane];
+        for (int i = 16; i; i >>= 1)
+            local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
+        if (!lane) total = local;
+    }
+    __syncthreads();
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
+        y[start + j] = total == 0.0f ? 0.0f : __fdiv_rn(expf(x[start + j] - m), total);
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    wide_math_softmax<<<rows, 1024>>>(in0_p, out0_p, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")

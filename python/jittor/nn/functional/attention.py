@@ -143,11 +143,15 @@ def _opmath_scope(query):
     )
 
 
-def _attention_probabilities(query, key, attn_mask, is_causal, scale):
+def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False):
     """Softmax over keys, in float32 or wider."""
     query, key = _softmax_precision(query), _softmax_precision(key)
     scores = _product(query * scale, key, trans_b=True)
     scores = _attention_bias(_softmax_precision(scores), attn_mask, is_causal)
+    if math_inference:
+        result = try_dispatch("nn.math_softmax_inference", scores)
+        if result is not None:
+            return result
     top = scores.max([-1], keepdims=True)
     top = jt.ternary(jt.isinf(top), jt.zeros_like(top), top)
     weights = (scores - top).exp()
@@ -156,7 +160,7 @@ def _attention_probabilities(query, key, attn_mask, is_causal, scale):
     return weights / jt.ternary(total > 0, total, jt.ones_like(total))
 
 
-def _attention_gradients(query, key, value, probabilities, grad_out, scale, *, rounded_output=None):
+def _attention_gradients(query, key, value, probabilities, grad_out, scale, *, rounded_output=None, math_only=False):
     """Native attention backward, optionally preserving fused BF16 rounding.
 
     Short fused BF16 attention forms the softmax row term from its rounded
@@ -178,11 +182,14 @@ def _attention_gradients(query, key, value, probabilities, grad_out, scale, *, r
             _softmax_precision(probabilities.cast(query.dtype)), grad_out, trans_a=True
         )
     grad_prob = _product(grad_out, wide_value, trans_b=True)
-    if rounded_output is None:
-        row = (probabilities * grad_prob).sum([-1], keepdims=True)
-    else:
-        row = (grad_out * _softmax_precision(rounded_output)).sum([-1], keepdims=True)
-    grad_scores = probabilities * (grad_prob - row)
+    grad_scores = (try_dispatch("nn.math_softmax_backward", probabilities, grad_prob)
+                   if math_only and rounded_output is None else None)
+    if grad_scores is None:
+        if rounded_output is None:
+            row = (probabilities * grad_prob).sum([-1], keepdims=True)
+        else:
+            row = (grad_out * _softmax_precision(rounded_output)).sum([-1], keepdims=True)
+        grad_scores = probabilities * (grad_prob - row)
     if rounded_output is None:
         grad_query = _product(grad_scores, wide_key) * scale
         grad_key = _product(grad_scores, wide_query * scale, trans_a=True)
@@ -216,6 +223,8 @@ class _MemoryEfficientAttention(jt.Function):
     ``zero_all_neg_inf`` softmax does, and get zero gradient.
     """
 
+    math_only = False
+
     def _run_call(self, query, key, value, *args, **kw):
         # Function tapes its inputs for the custom first backward. Recompute
         # from the original inputs so that this backward remains connected
@@ -239,11 +248,25 @@ class _MemoryEfficientAttention(jt.Function):
         query, key, value = self.saved
         with _opmath_scope(query):
             probabilities = self._probabilities(query, key)
-            return _attention_gradients(query, key, value, probabilities, grad_out, self.scale) + (
+            return _attention_gradients(
+                query, key, value, probabilities, grad_out, self.scale, math_only=self.math_only
+            ) + (
                 None,
                 None,
                 None,
             )
+
+
+class _ExplicitMathAttention(_MemoryEfficientAttention):
+    math_only = True
+
+    @classmethod
+    def forward_or_apply(cls, query, key, value, mask, causal, scale):
+        if not 1024 < key.shape[-2] <= 4096 or _output_requires_grad(query, key, value, mask):
+            return cls.apply(query, key, value, mask, causal, scale)
+        probabilities = _attention_probabilities(
+            query, key, mask, causal, scale, math_inference=True)
+        return _product(probabilities, value)
 
 
 def _expand_heads(query, tensor, name):
