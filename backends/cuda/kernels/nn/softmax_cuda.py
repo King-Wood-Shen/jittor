@@ -512,42 +512,44 @@ def _math_softmax_inference(scores):
 __global__ void wide_math_softmax(const float* x, float* y, int width) {
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     const int64_t start = int64_t(blockIdx.x) * width;
-    __shared__ float part[8];
+    // One partial per warp. A shorter block changes FP32 summation order
+    // on dense masks even when windowed attention agrees.
+    __shared__ float part[32];
     __shared__ float total;
     float m = -INFINITY;
-    for (int j = threadIdx.x; j < width; j += 256)
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
         m = fmaxf(m, x[start + j]);
     for (int i = 16; i; i >>= 1)
         m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
     if (!lane) part[warp] = m;
     __syncthreads();
-    m = part[lane % 8];
-    for (int i = 4; i; i >>= 1)
+    m = part[lane];
+    for (int i = 16; i; i >>= 1)
         m = fmaxf(m, __shfl_xor_sync(0xffffffff, m, i));
     __syncthreads();
     // A fully masked row has zero weight. Keep NaNs visible.
     if (m == -INFINITY) m = 0.0f;
     float local = 0.0f;
-    for (int j = threadIdx.x; j < width; j += 256)
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
         local = __fadd_rn(local, expf(x[start + j] - m));
     for (int i = 16; i; i >>= 1)
         local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
     if (!lane) part[warp] = local;
     __syncthreads();
     if (!warp) {
-        local = part[lane % 8];
-        for (int i = 4; i; i >>= 1)
+        local = part[lane];
+        for (int i = 16; i; i >>= 1)
             local = __fadd_rn(local, __shfl_xor_sync(0xffffffff, local, i));
         if (!lane) total = local;
     }
     __syncthreads();
-    for (int j = threadIdx.x; j < width; j += 256)
+    for (int j = threadIdx.x; j < width; j += blockDim.x)
         y[start + j] = total == 0.0f ? 0.0f : __fdiv_rn(expf(x[start + j] - m), total);
 }
 int width = in0->shape[in0->shape.size()-1];
 int64_t rows = in0->numel() / width;
 if (rows) {
-    wide_math_softmax<<<rows, 256>>>(in0_p, out0_p, width);
+    wide_math_softmax<<<rows, 1024>>>(in0_p, out0_p, width);
     CHECK(0 == cudaGetLastError());
 }
 """)

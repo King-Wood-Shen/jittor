@@ -147,3 +147,22 @@ def test_wide_math_inference():
         for name, flag in saved.items():
             getattr(backend, "enable_" + name + "_sdp")(flag)
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_wide_math_softmax_reduction_order():
+    """Lane 0 must retain contributions from the other warps in a wide row."""
+    from jittor._runtime.dispatch import try_dispatch
+
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        scores = np.full((1, 2880), -np.inf, dtype=np.float32)
+        scores[0, 0] = 0
+        scores[0, [256, 512, 768]] = -17
+        x = torch.tensor(scores, device="cuda", dtype=torch.float32)
+        p = try_dispatch("nn.math_softmax_inference", x)
+        assert p is not None and p.is_cuda
+        # exp(-17) is less than half an ulp at one. The first pair rounds to
+        # one, while the second pair together rounds the total up by one ulp.
+        expected = np.float32(1) / np.nextafter(np.float32(1), np.float32(2))
+        assert p.cpu().numpy()[0, 0] == expected
+    assert jt.core.backend_fallback_count() == initial
