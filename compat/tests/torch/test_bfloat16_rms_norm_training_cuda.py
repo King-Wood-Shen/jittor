@@ -94,7 +94,7 @@ def test_primitive_nonzero_first_and_second_derivative(primitive):
 
 
 @pytest.mark.parametrize('amp',(False,True))
-@pytest.mark.parametrize('shape',((1,27,896),(2,128),(1,132),(128,1024)))
+@pytest.mark.parametrize('shape',((1,27,896),(2,128),(1,132),(128,1024),(2,92,1536),(2,102,1536)))
 def test_real_module_twenty_repeats_and_state(amp,shape,monkeypatch):
     class FrozenAffineRMSNorm(torch.nn.Module):
         def __init__(self,hidden,eps):

@@ -495,10 +495,11 @@ def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
         eps = float(epsilon)
     except (TypeError, ValueError, OverflowError):
         return False
-    # Wider generic multiply-adjoint reductions are not repeatable yet.
-    # Keep those shapes on the existing portable path.
+    # Width 1536 uses the same four-wide, ordered FP32 reductions.
+    # Keep other unverified wider shapes on the portable path.
     return bool(shape and all(n > 0 for n in shape)
-                and 128 <= shape[-1] <= 1024 and shape[-1] % 4 == 0
+                and (128 <= shape[-1] <= 1024 or shape[-1] == 1536)
+                and shape[-1] % 4 == 0
                 and tuple(gamma.shape) == (shape[-1],)
                 and math.isfinite(eps) and eps > 0.0)
 
