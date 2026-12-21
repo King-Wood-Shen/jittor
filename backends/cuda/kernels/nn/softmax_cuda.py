@@ -323,6 +323,17 @@ if (bnum) {{
 
         def grad(self, grad_x):
             x = self.save_vars
+            # Match the short CUDA forward's warp reduction. The math
+            # attention kernel also rounds grad * probability before summing.
+            if (not log and 32 <= length <= 1024
+                    and dtype_name(x.dtype) == dtype_name(grad_x.dtype) == "float32"
+                    and dispatch_context(x).backend == "cuda"):
+                from os import getenv
+                if getenv("JITTOR_TORCH_WARP_SOFTMAX_GRAD") == "1":
+                    from jittor._runtime.dispatch import try_dispatch
+                    dx = try_dispatch("nn.math_softmax_backward", x, grad_x)
+                    if dx is not None:
+                        return dx
             # Non-vectorized register kernels above roughly 48K columns spill
             # heavily in backward (for example, 255 registers at 65535). Keep
             # their faster register-resident forward, but use the bounded
