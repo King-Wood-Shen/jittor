@@ -23,6 +23,12 @@ def linear(x, weight, bias=None):
         and os.environ.get("JT_CUDA_KERNEL_MATH") == "strict"
         and compute_dtype_name(x, weight) == "bfloat16"
     ):
+        # Some inference profiles use a single rounding after bias. The
+        # existing Lt eligibility checks exclude autograd and small products.
+        if os.environ.get("JITTOR_BF16_LINEAR_LT_BIAS") == "1":
+            fused = _lt_linear_cuda(x, weight, bias)
+            if fused is not None:
+                return fused
         # Torch's BF16 linear rounds this GEMM before the bias add for the
         # frozen CUDA parity path.  The cuBLASLt bias epilogue keeps the FP32
         # accumulator through the add and changes first-layer Q projections.
