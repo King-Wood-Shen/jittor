@@ -102,13 +102,23 @@ struct AdamwStep {
     float step_size, correction, decay, beta1, beta2, eps;
 };
 
-// Explicit fused FP32 subtracts the decay in one rounded operation. The
+// Explicit fused AdamW subtracts the decay in one rounded operation. The
 // default foreach path first rounds the multiplier, then multiplies.
 __device__ __forceinline__ void adamw_element(const AdamwStep& s, float grad, float& p,
                                               float& m, float& v) {
     const float param = @if(SUBTRACT_DECAY, 1, 0)
         ? __fmaf_rn(-s.decay, p, p) : float(T(p * s.decay));
     const float moment = s.beta1 * m + (1.f - s.beta1) * grad;
+    // The explicit fused path squares before applying the coefficient.
+    // Use the unrounded moments for the update even with BF16 storage.
+    if (@if(SUBTRACT_DECAY, 1, 0)) {
+        const float square = __fmul_rn(grad, grad);
+        const float variance = s.beta2 * v + (1.f - s.beta2) * square;
+        p = param - moment * s.step_size / (sqrtf(variance) / s.correction + s.eps);
+        m = float(T(moment));
+        v = float(T(variance));
+        return;
+    }
     const float variance = s.beta2 * v + (1.f - s.beta2) * grad * grad;
     m = float(T(moment));
     v = float(T(variance));
