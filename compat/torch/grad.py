@@ -218,8 +218,16 @@ def _clip_grad_norm_device(grads, max_norm, norm_type=2.0,
     the per-step D2H sync previously caused by ``total.item()``.
     """
     grads = [g for g in grads if isinstance(g, jt.Var)]
-    total = _get_total_norm_device(grads, norm_type, error_if_nonfinite,
-                                   shard_reduce=shard_reduce)
+    total = None
+    if (not shard_reduce and jt.flags.use_cuda and float(norm_type) == 2.0
+            and _os.getenv("JITTOR_TORCH_FOREACH_L2") == "1"):
+        from jittor.backends.cuda.kernels.optim.foreach_norm_cuda import foreach_l2
+        total = foreach_l2(grads)
+    if total is None:
+        total = _get_total_norm_device(grads, norm_type, error_if_nonfinite,
+                                       shard_reduce=shard_reduce)
+    elif error_if_nonfinite and not np.isfinite(float(total.item())):
+        raise RuntimeError("The total norm for gradients is non-finite")
     _clip_grads_with_norm_device(grads, max_norm, total)
     return total
 
