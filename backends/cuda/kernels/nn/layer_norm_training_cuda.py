@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import math
+import os
 
 import jittor as jt
 from jittor._runtime.core_api import _output_requires_grad
@@ -476,11 +477,15 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
         return False
     hidden = shape[-1]
     if not isinstance(bias, jt.Var):
-        # One thread per channel reduces a short batch in order. For larger
-        # batches and non-vectorizable widths keep the composite path.
+        # Preserve the default cutoff for serial per-channel accumulation.
+        # The ordered variant shares vectorized Welford statistics with inference.
+        limit = 32
+        if (os.getenv("JITTOR_TORCH_ORDERED_LAYER_NORM") == "1"
+                and dispatch_context(x, weight).backend == "cuda"):
+            limit = 256
         return (normalized_shape[0] == hidden and 128 <= hidden <= 4096
                 and hidden % 4 == 0 and weight.numel() == hidden
-                and 0 < x.numel() <= 32 * hidden
+                and 0 < x.numel() <= limit * hidden
                 and x._storage_is_contiguous() and weight._storage_is_contiguous()
                 and dispatch_context(x, weight).backend == "cuda"
                 and math.isfinite(float(eps)) and float(eps) > 0)
