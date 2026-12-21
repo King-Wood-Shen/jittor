@@ -494,6 +494,40 @@ def _bf16_welford_affine_source(hidden, eps):
     existing float16/float32, scalar and other-width paths are unchanged.
     """
     assert hidden in (1024, 4096)
+    return _welford_prefix(hidden, "in2_type* bias, out0_type* y") + f"""
+        // Retain FP64 overflow protection for finite extreme BF16 operands.
+        if (!isfinite(mean) || !isfinite(variance)) {{
+            if (tid == 0) {{
+                double sum = 0.0;
+                for (int j = 0; j < {hidden}; ++j) sum += double(x[offset + j]);
+                double m = sum / {hidden}, var = 0.0;
+                for (int j = 0; j < {hidden}; ++j) {{
+                    double d = double(x[offset + j]) - m; var += d * d;
+                }}
+                wide[0] = m;
+                wide[1] = 1.0 / sqrt(var / {hidden} + {eps:.17g});
+            }}
+            __syncthreads();
+            for (int j = tid; j < {hidden}; j += 128)
+                y[offset + j] = out0_type((double(x[offset + j]) - wide[0])
+                    * wide[1] * double(weight[j]) + double(bias[j]));
+            return;
+        }}
+        float inv = rsqrtf(variance + {eps:.9g}f);
+        for (int j = tid; j < {hidden}; j += 128) {{
+            float normalized = inv * (float(x[offset + j]) - mean);
+            y[offset + j] = out0_type(__fmaf_rn(float(weight[j]), normalized, float(bias[j])));
+        }}
+    }}
+    long long rows = in0->num / {hidden};
+    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, in2_p, out0_p);
+    """
+
+
+
+def _welford_prefix(hidden, outputs):
+    """Shared FP32 row statistics for vectorized CUDA normalization."""
+    assert hidden > 0 and hidden % 4 == 0
     return f"""
     __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
             jt_ln_bf16_state s, float value) {{
@@ -512,7 +546,7 @@ def _bf16_welford_affine_source(hidden, eps):
                  count}};
     }}
     __global__ void jt_ln_bf16_welford(
-            in0_type* x, in1_type* weight, in2_type* bias, out0_type* y) {{
+            in0_type* x, in1_type* weight, {outputs}) {{
         long long row = blockIdx.x, offset = row * {hidden};
         int lane = threadIdx.x, warp = threadIdx.y, tid = lane + 32 * warp;
         __shared__ float shared[6];
@@ -548,30 +582,4 @@ def _bf16_welford_affine_source(hidden, eps):
         if (tid == 0) {{ shared[0] = s.mean; shared[1] = s.sigma / {hidden}.f; }}
         __syncthreads();
         float mean = shared[0], variance = shared[1];
-        // Retain FP64 overflow protection for finite extreme BF16 operands.
-        if (!isfinite(mean) || !isfinite(variance)) {{
-            if (tid == 0) {{
-                double sum = 0.0;
-                for (int j = 0; j < {hidden}; ++j) sum += double(x[offset + j]);
-                double m = sum / {hidden}, var = 0.0;
-                for (int j = 0; j < {hidden}; ++j) {{
-                    double d = double(x[offset + j]) - m; var += d * d;
-                }}
-                wide[0] = m;
-                wide[1] = 1.0 / sqrt(var / {hidden} + {eps:.17g});
-            }}
-            __syncthreads();
-            for (int j = tid; j < {hidden}; j += 128)
-                y[offset + j] = out0_type((double(x[offset + j]) - wide[0])
-                    * wide[1] * double(weight[j]) + double(bias[j]));
-            return;
-        }}
-        float inv = rsqrtf(variance + {eps:.9g}f);
-        for (int j = tid; j < {hidden}; j += 128) {{
-            float normalized = inv * (float(x[offset + j]) - mean);
-            y[offset + j] = out0_type(__fmaf_rn(float(weight[j]), normalized, float(bias[j])));
-        }}
-    }}
-    long long rows = in0->num / {hidden};
-    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, in2_p, out0_p);
     """

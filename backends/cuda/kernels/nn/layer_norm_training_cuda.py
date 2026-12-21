@@ -6,7 +6,7 @@ import math
 import jittor as jt
 from jittor._runtime.core_api import _output_requires_grad
 from jittor._runtime.backend_libraries import library_resource
-from jittor._runtime.dispatch import optional_kernel
+from jittor._runtime.dispatch import dispatch_context, optional_kernel
 
 
 #: Rows at most this wide, when there are at least this many of them, go a
@@ -172,7 +172,7 @@ def _warp_kernels(hidden, eps, backward):
 
 
 @lru_cache(maxsize=128)
-def _layer_norm_cuda_cls(hidden, eps):
+def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
     threads = 32
     while threads < min(hidden, 256):
         threads *= 2
@@ -180,13 +180,32 @@ def _layer_norm_cuda_cls(hidden, eps):
     # transaction; the rest of the block splits the rows. Capped so the tile
     # stays within one block and the shared buffers stay small.
     tile_x = 32
-    tile_y = 32 if hidden >= 32 else 8
+    tile_y = 1 if scale_only else (32 if hidden >= 32 else 8)
     header = f"#include <{library_resource('cub', 'home')}cub/cub.cuh>"
 
     class LayerNormCUDA(jt.Function):
-        def execute(self, x, weight, bias):
+        def execute(self, x, weight, bias=None):
             rows = int(x.numel()) // hidden
             self.warp = hidden <= _WARP_ROW_LIMIT and rows >= _WARP_ROWS_MIN
+            if scale_only:
+                from .layer_norm_cuda import _BF16_WELFORD_HEADER, _welford_prefix
+                outputs = "out0_type* y, out1_type* means, out2_type* invs"
+                y, mean, rstd = jt.code(
+                    [x.shape, (rows,), (rows,)], [x.dtype, "float32", "float32"],
+                    [x, weight], cuda_header=_BF16_WELFORD_HEADER,
+                    cuda_src=_welford_prefix(hidden, outputs) + f"""
+                        float inv = rsqrtf(variance + {float(eps)!r}f);
+                        if (tid == 0) {{ means[row] = mean; invs[row] = inv; }}
+                        for (int j = tid; j < {hidden}; j += 128)
+                            y[offset+j] = weight[j] * ((x[offset+j] - mean) * inv);
+                    }}
+                    long long rows = in0->num / {hidden};
+                    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(
+                        in0_p, in1_p, out0_p, out1_p, out2_p);
+                    CHECK(0 == cudaGetLastError());
+                    """)
+                self.saved = x, mean, rstd, weight
+                return y
             if self.warp:
                 y, mean, rstd = jt.code(
                     [x.shape, (rows,), (rows,)],
@@ -289,6 +308,8 @@ def _layer_norm_cuda_cls(hidden, eps):
         def grad(self, grad_y):
             x, mean, rstd, weight = self.saved
             rows = int(x.numel()) // hidden
+            if scale_only and not grad_y._storage_is_contiguous():
+                grad_y = grad_y.contiguous()
             if self.warp:
                 blocks = min(_FUSED_BLOCKS, -(-rows // 8))
                 grad_x, grad_weight, grad_bias, _ = jt.code(
@@ -387,7 +408,14 @@ def _layer_norm_cuda_cls(hidden, eps):
                                 (static_cast<float>(x[index])
                                  - static_cast<float>(mean[row]))
                                 * static_cast<float>(rstd[row]);
-                            local_weight += g * normalized;
+                            if ({int(scale_only)}) {{
+                                // Small batches accumulate in row order with one
+                                // final rounding of the multiply-add per row.
+                                float centered = x[index] - mean[row];
+                                local_weight = __fmaf_rn(g * centered, rstd[row], local_weight);
+                            }} else {{
+                                local_weight += g * normalized;
+                            }}
                             local_bias += g;
                         }}
                     }}
@@ -421,6 +449,8 @@ def _layer_norm_cuda_cls(hidden, eps):
                 CHECK(0 == cudaGetLastError());
                 """,
             )
+            if scale_only:
+                return grad_x, grad_weight
             return grad_x, grad_weight, grad_bias
 
     return LayerNormCUDA
@@ -430,7 +460,7 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
     if not (
         _output_requires_grad(x, weight, bias)
         and isinstance(weight, jt.Var)
-        and isinstance(bias, jt.Var)
+        and (isinstance(bias, jt.Var) or (isinstance(bias, float) and bias == 0.0))
     ):
         return False
     # This runs on every layer_norm of every step, so the cheap disqualifiers
@@ -445,6 +475,15 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
     if not len(shape):
         return False
     hidden = shape[-1]
+    if not isinstance(bias, jt.Var):
+        # One thread per channel reduces a short batch in order. For larger
+        # batches and non-vectorizable widths keep the composite path.
+        return (normalized_shape[0] == hidden and 128 <= hidden <= 4096
+                and hidden % 4 == 0 and weight.numel() == hidden
+                and 0 < x.numel() <= 32 * hidden
+                and x._storage_is_contiguous() and weight._storage_is_contiguous()
+                and dispatch_context(x, weight).backend == "cuda"
+                and math.isfinite(float(eps)) and float(eps) > 0)
     if (normalized_shape[0] != hidden
             or weight.numel() != hidden
             or bias.numel() != hidden):
@@ -460,5 +499,7 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
                  dtypes=("float32",),
                  supports=_supports_layer_norm_training)
 def _layer_norm_cuda(x, normalized_shape, weight, bias, eps):
+    if not isinstance(bias, jt.Var):
+        return _layer_norm_cuda_cls(int(x.shape[-1]), float(eps), True).apply(x, weight)
     cls = _layer_norm_cuda_cls(int(x.shape[-1]), float(eps))
     return cls.apply(x, weight, bias)

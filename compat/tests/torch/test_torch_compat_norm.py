@@ -166,6 +166,28 @@ class TestBatchNorm(Base):
 # --------------------------------------------------------------------------- LayerNorm
 
 class TestLayerNorm(Base):
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_scale_only_short_rows_cuda(self):
+        rng = np.random.default_rng(731)
+        for rows, width in ((2, 768), (5, 256)):
+            x, w, dy = [rng.normal(size=shape).astype("float32")
+                        for shape in ((rows, width), (width,), (rows, width))]
+            u = torch.tensor(x, device="cuda", requires_grad=True)
+            gamma = torch.tensor(w, device="cuda", requires_grad=True)
+            y = F.layer_norm(u, (width,), gamma, None, 1e-5)
+            dx, dw = torch.autograd.grad(y, (u, gamma),
+                                         grad_outputs=torch.tensor(dy, device="cuda"))
+            centered = x.astype("float64") - x.mean(1, dtype="float64", keepdims=True)
+            inv = 1 / np.sqrt((centered ** 2).mean(1, keepdims=True) + 1e-5)
+            z = centered * inv
+            g = dy.astype("float64") * w
+            expected = inv * (g - g.mean(1, keepdims=True) - z * (g*z).mean(1, keepdims=True))
+            for value, target in ((y, z*w), (dx, expected), (dw, (z*dy).sum(0))):
+                self.assertTrue(value.is_cuda)
+                np.testing.assert_allclose(value.detach().cpu().numpy(), target,
+                                           atol=1e-5, rtol=1e-5)
+
+
     def test_ln_basic(self):
         rng = np.random.RandomState(210)
         x = rng.randn(4, 5).astype("float32")
