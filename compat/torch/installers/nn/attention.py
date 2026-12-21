@@ -348,7 +348,10 @@ _dispatch_state = [_dispatch_module]
 def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
     from ..cuda.api import _SDP_BACKEND_FLAGS as flags
     if (flags["flash"] or flags["mem_efficient"] or flags["cudnn"]
-            or not flags["math"] or gqa or dropout or not jt.flags.use_cuda):
+            or not flags["math"] or dropout or not jt.flags.use_cuda):
+        return False
+    if gqa and (not jt.flags.no_grad or mask is not None
+                or _getenv("JITTOR_TORCH_GQA_MATH") != "1"):
         return False
     if scale is not None and type(scale) not in (int, float):
         return False
@@ -358,7 +361,9 @@ def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
     return (all(isinstance(t, jt.Var) and t.ndim == 4 and t.is_cuda
                 and _jittor_dtype_name(t.dtype) == "bfloat16"
                 for t in (query, key, value))
-            and query.shape[:2] == key.shape[:2] == value.shape[:2]
+            and key.shape[:2] == value.shape[:2] and query.shape[0] == key.shape[0]
+            and (query.shape[1] == key.shape[1] if not gqa else
+                 key.shape[1] > 0 and query.shape[1] > 0 and query.shape[1] % key.shape[1] == 0)
             and query.shape[-1] == key.shape[-1] > 0
             and key.shape[-2] == value.shape[-2])
 
@@ -369,6 +374,16 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
     del kw
     if _bf16_math_requested(query, key, value, attn_mask, dropout_p, scale, enable_gqa):
         from jittor.nn.functional.attention import _ExplicitMathAttention, _opmath_scope
+        if enable_gqa and query.shape[1] != key.shape[1]:
+            # Each KV head serves a contiguous group of query heads.
+            groups = query.shape[1] // key.shape[1]
+
+            def expand_heads(t):
+                batch, heads, length, width = t.shape
+                return t[:, :, None, :, :].expand(batch, heads, groups, length, width).reshape(
+                    batch, heads * groups, length, width)
+
+            key, value = expand_heads(key), expand_heads(value)
         # Match Torch math SDPA's split scaling in FP32. Selecting this
         # path before the cached route also excludes fused FP32 kernels.
         factor = 1.0 / _math.sqrt(query.shape[-1]) if scale is None else scale
