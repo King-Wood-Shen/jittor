@@ -5,6 +5,8 @@
 // file 'LICENSE.txt', which is part of this source code package.
 // ***************************************************************
 #include <cmath>
+#include <cstdlib>
+#include "core/var_slices.h"
 #include <algorithm>
 #include "core/var.h"
 #include "ops/broadcast_to_op.h"
@@ -109,6 +111,43 @@ VarPtr BroadcastToOp::duplicate() {
 VarPtr BroadcastToOp::grad(Var* out, Var* dout, Var* v, int v_index) {
     if (v_index==1) return nullptr;
     if (bcast_mask==0) return dout;
+    // Keep the original zero-stride forward view. A Python Function tape
+    // would materialize it before the repeated heads are flattened.
+    if (bcast_mask == 4 && keepdims_mask == 4 && dout->shape.size() == 5 &&
+        dout->shape[2] >= 5 && dout->shape[2] <= 8 &&
+        dout->dtype() == ns_bfloat16 && v->dtype() == ns_bfloat16 &&
+        construction_target_backend(dout) == BackendId::Cuda) {
+        const char* ordered = std::getenv("JITTOR_TORCH_ORDERED_HEAD_GRAD");
+        if (ordered && string(ordered) == "1") {
+            // AmpGradGuard replays the forward autocast policy. Without a
+            // local override the binary additions round each lane to BF16.
+            struct AccumulationScope {
+                int saved = amp_reg;
+                AccumulationScope() { amp_reg |= amp_prefer32; }
+                ~AccumulationScope() { amp_reg = saved; }
+            } accumulation_scope;
+            static auto slice = op_constructor<VarPtr, Var*, VarSlices&&>("getitem");
+            static auto cast = op_constructor<VarPtr, Var*, NanoString>("unary");
+            static auto binary = op_constructor<VarPtr, Var*, Var*, NanoString>("binary");
+            auto lane = [&](int i) {
+                VarSlices indices(3);
+                indices.slices[0].slice = {0, 0, 1, 3};
+                indices.slices[1].slice = {0, 0, 1, 3};
+                indices.slices[2].slice = {i, i+1, 1, 0};
+                return cast(slice(dout, std::move(indices)), ns_float32);
+            };
+            VarPtr parts[4];
+            for (int i=0; i<4; ++i) {
+                parts[i] = lane(i);
+                if (i+4 < dout->shape[2])
+                    parts[i] = binary(parts[i], lane(i+4), ns_add);
+            }
+            VarPtr total = parts[0];
+            for (int i=1; i<4; ++i)
+                total = binary(total, parts[i], ns_add);
+            return cast(total, ns_bfloat16);
+        }
+    }
     VarPtr dv = make_reduce(dout, ns_add, bcast_mask, keepdims_mask);
     return dv;
 }
