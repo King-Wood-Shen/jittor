@@ -48,3 +48,21 @@ def test_normalize_outside_autocast():
     y = torch.nn.functional.normalize(x)
     assert y.dtype == x.dtype
     np.testing.assert_allclose(host(y), [[.6, .8]], rtol=.005)
+
+
+def test_bfloat16_vectorized_row():
+    values = np.random.default_rng(13).standard_normal((4, 1024)).astype('f')
+    values[0] = 0
+    x = torch.tensor(values, dtype=torch.bfloat16, device='cuda', requires_grad=True)
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        y = torch.nn.functional.normalize(x, dim=1, eps=.125)
+    v = host(x)
+    lanes = (v * v).reshape(4, 256, 4)
+    sums = np.add.accumulate(lanes, axis=-1)[:, :, -1]
+    while sums.shape[1] > 1:
+        left, right = np.split(sums, 2, axis=1)
+        sums = left + right
+    np.testing.assert_array_equal(host(y), v / np.maximum(np.sqrt(sums), .125))
+    g, = torch.autograd.grad(y.sum(), x)
+    assert g.dtype == x.dtype
+    np.testing.assert_array_equal(host(g)[0], np.full(1024, 8.))
