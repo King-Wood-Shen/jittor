@@ -281,7 +281,7 @@ def gelu(x, approximate='none'):
     # otherwise narrow the intermediate before adding one, losing the
     # small negative tail even when the result is representable in FP16.
     if (approximate == 'none' and jt.flags.amp_reg and jt.flags.use_cuda
-            and _jittor_dtype_name(x.dtype) == 'float16' and x.is_cuda):
+            and _jittor_dtype_name(x.dtype) == 'float16' and getattr(x, 'is_cuda', False)):
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
             return gelu(x, approximate=approximate)
 
