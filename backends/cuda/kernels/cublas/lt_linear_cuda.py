@@ -852,7 +852,7 @@ def _supports_full_reduction_bf16_backward(x, weight, bias):
 
 
 class _FullReductionBf16Linear(jt.Function):
-    """Lt bias epilogue and full-reduction adjoints; native bias rule."""
+    """Lt bias epilogue with captured precision and native bias adjoint."""
 
     def execute(self, x, weight, bias):
         self.precision_snapshot = jt.core._get_float32_precision()
@@ -1127,10 +1127,23 @@ def lt_linear_biasless_cuda(x, weight):
 
 
 def lt_linear_cuda(x, weight, bias):
-    """Fused bias Linear, with a native backward in explicit BF16 full reduction."""
+    """Fused bias Linear with native adjoints for eligible BF16 inputs."""
     if _supports(x, weight, bias):
         return _lt_linear_forward(x, weight, bias)
-    if _supports_full_reduction_bf16_backward(x, weight, bias):
+    # Reentrant checkpointing replays a frozen projection with a live input.
+    # Keep the inference Lt bias epilogue on replay. Only dX is required,
+    # and its native GEMM uses the precision captured during this forward.
+    frozen_replay = (
+        jt.flags.use_cuda and _CUDA_BUILD and not jt.flags.no_grad
+        and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
+        and jt.core.bf16_reduction_state() == 0
+        and all(isinstance(v, jt.Var) and _jittor_dtype_name(v.dtype) == "bfloat16"
+                for v in (x, weight, bias))
+        and x.requires_grad and not weight.requires_grad and not bias.requires_grad
+        and get_library_ops("cublas") is not None
+        and _supports(x, weight, bias, allow_grad=True)
+    )
+    if frozen_replay or _supports_full_reduction_bf16_backward(x, weight, bias):
         return _FullReductionBf16Linear.apply(x, weight, bias)
     return None
 
