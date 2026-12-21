@@ -186,10 +186,40 @@ def _install_expand_shape_adapter(Var):
     if native is None or getattr(native, "_torch_shape_adapter", False):
         return
 
+    from os import getenv
+    import jittor as jt
+
+    class _ExpandHeads(jt.Function):
+        """Match the four FP32 accumulators of a short strided reduction."""
+
+        def execute(self, x, repeats):
+            self.repeats = repeats
+            return native(x, -1, -1, repeats, -1, -1)
+
+        def grad(self, dy):
+            with jt.flag_scope(amp_reg=0):
+                parts = []
+                for lane in range(4):
+                    part = dy[:, :, lane:lane+1].float32()
+                    for i in range(lane + 4, self.repeats, 4):
+                        part = part + dy[:, :, i:i+1].float32()
+                    parts.append(part)
+                total = ((parts[0] + parts[1]) + parts[2]) + parts[3]
+                return total.bfloat16(), None
+
     def expand(self, *shape):
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
             shape = tuple(shape[0])
         normalized = tuple(int(value) for value in shape)
+        if (len(normalized) == 5 and 5 <= normalized[2] <= 8
+                and getenv("JITTOR_TORCH_ORDERED_HEAD_GRAD") == "1"
+                and jt.flags.use_cuda and not jt.flags.no_grad
+                and self.ndim == 5 and self.shape[2] == 1 and self.is_cuda
+                and not self.is_stop_grad() and _jittor_dtype_name(self.dtype) == "bfloat16"
+                and all(normalized[i] in (-1, self.shape[i]) for i in (0, 1, 3, 4))):
+            result = _ExpandHeads.apply(self, normalized[2])
+            result._set_storage_view_of(self, True)
+            return result
         return native(self, *normalized)
 
     expand._torch_shape_adapter = True

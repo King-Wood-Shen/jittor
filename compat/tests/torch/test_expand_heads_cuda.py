@@ -1,0 +1,25 @@
+"""Check BF16 repeated-head gradients, including order-sensitive cancellation."""
+import jittor as jt
+import numpy as np
+import pytest
+import torch
+
+
+@pytest.mark.parametrize("count", [5, 6, 7, 8])
+def test_expand_heads_cuda(monkeypatch, count):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_HEAD_GRAD", "1")
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        x = torch.ones((2, 2, 1, 3, 16), device="cuda", dtype=torch.bfloat16,
+                       requires_grad=True)
+        y = x.expand(-1, -1, count, -1, -1)
+        assert y.is_cuda and tuple(y.shape) == (2, 2, count, 3, 16)
+        assert y.stride(2) == 0
+        seed = np.zeros(y.shape, dtype=np.float32)
+        seed[:, :, 0] = 2**25
+        seed[:, :, 1] = 1
+        seed[:, :, 4] = -(2**25)
+        y.backward(torch.tensor(seed, device="cuda", dtype=torch.bfloat16))
+        assert x.grad.is_cuda and x.grad.dtype == torch.bfloat16
+        np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.ones(x.shape))
+    assert jt.core.backend_fallback_count() == before
