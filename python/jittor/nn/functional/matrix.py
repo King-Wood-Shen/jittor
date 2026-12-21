@@ -597,6 +597,19 @@ def _sum_to_shape(x, shape):
     return x
 
 
+class _ShortRightAdjoint(jt.Function):
+    """Compute A.T @ G with a single rounding per term, in row order."""
+
+    def execute(self, a, g):
+        from jittor.backends.cuda.kernels.nn.short_adjoint import SHORT_ADJOINT
+        self.a, self.g = a, g
+        return jt.code([a.shape[1], g.shape[1]], "float32",
+                       [a.contiguous(), g.contiguous()], cuda_src=SHORT_ADJOINT)
+
+    def grad(self, h):
+        return matmul(self.g, h.transpose(1, 0)), matmul(self.a, h)
+
+
 class _ProductOfOperands(jt.Function):
     """Hand the gradient of a GEMM to the operands the caller passed.
 
@@ -615,7 +628,8 @@ class _ProductOfOperands(jt.Function):
     back over broadcast batch axes, so it differentiates again.
     """
 
-    def __init__(self, a, b, product):
+    def __init__(self, a, b, product, short=False):
+        self.short = short
         self.a, self.b, self.product = a, b, product
 
     def execute(self, a, b):
@@ -625,7 +639,10 @@ class _ProductOfOperands(jt.Function):
         a, b = self.a, self.b
         g = g.cast(self.product.dtype)
         da = _sum_to_shape(matmul(g, _conj_last2(b)), a.shape).cast(a.dtype)
-        db = _sum_to_shape(matmul(_conj_last2(a), g), b.shape).cast(b.dtype)
+        if self.short:
+            db = _ShortRightAdjoint()(a, g)
+        else:
+            db = _sum_to_shape(matmul(_conj_last2(a), g), b.shape).cast(b.dtype)
         return da, db
 
 
@@ -706,6 +723,13 @@ def matmul(a, b):
                 1 if b_base is not None else 0,
             )
             if fast is not None:
+                from os import getenv
+                if (jt.flags.use_cuda and not jt.flags.no_grad and not b.is_stop_grad()
+                        and 0 < a.shape[0] <= 32 and 0 < b.shape[1] <= 32
+                        and 0 < a.shape[1] <= 1048576
+                        and _jittor_dtype_name(a.dtype) == _jittor_dtype_name(b.dtype) == "float32"
+                        and getenv("JITTOR_TORCH_SHORT_FMA") == "1"):
+                    return _ProductOfOperands(a, b, fast, short=True)(a, b)
                 return _keep_operand_grads(a, b, aa, bb, fast)
         if len_a >= 3 and len_a == len_b:
             # bmm
