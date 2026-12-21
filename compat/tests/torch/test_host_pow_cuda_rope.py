@@ -8,15 +8,23 @@ from _helpers import capability
 
 
 @pytest.mark.cuda
-def test_vector_power_cuda_transfer():
+@pytest.mark.parametrize("lazy_execution", [0, 1])
+def test_vector_power_cuda_transfer(lazy_execution):
+    with jt.flag_scope(lazy_execution=lazy_execution):
+        _check_vector_power_cuda_transfer()
+
+
+def _check_vector_power_cuda_transfer():
     from jittor._runtime.environment import getenv
     if getenv("JITTOR_TORCH_SLEEF_AVX2") != "1":
         pytest.skip("requires AVX2 and the optional SLEEF library")
     if not capability.check_accelerator("cuda", backend=jt).enabled:
         pytest.skip("requires CUDA")
     before = jt.core.backend_fallback_count()
+    initial_options = dict(jt.flags.compile_options)
     e = torch.arange(0, 128, 2, device="cpu").float() / 128
     freq = 1.0 / (1000000.0 ** e)
+    assert jt.flags.compile_options == initial_options
     assert freq.device.type == "cpu" and not freq.requires_grad
     gpu = freq.cuda()
     assert gpu.is_cuda and gpu.dtype == torch.float32

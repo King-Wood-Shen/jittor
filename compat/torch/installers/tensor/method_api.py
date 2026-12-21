@@ -1925,20 +1925,21 @@ def _host_vector_powf(exponent, base):
     jt = _owner.jt
     with jt.flag_scope(use_cuda=0, amp_reg=0):
         flat = exponent.contiguous().reshape(-1)
-        result = jt.code(
-            flat.shape, flat.dtype, [flat], data={"base": float(base)},
-            cpu_header="""
-            #include <immintrin.h>
-            extern "C" __m256 Sleef_powf8_u10avx2(__m256, __m256);
-            """,
-            cpu_src="""
-            const __m256 b = _mm256_set1_ps(data.at("base"));
-            for (int64_t i = 0; i < in0_shape0; i += 8) {
-                __m256 x = _mm256_loadu_ps(in0_p + i);
-                _mm256_storeu_ps(out0_p + i, Sleef_powf8_u10avx2(b, x));
-            }
-            """)
-        result.compile_options = {"FLAGS: -mavx2 -lsleef ": 1}
+        # Eager execution can compile the kernel before jt.code returns.
+        with jt.flag_scope(compile_options={"FLAGS: -mavx2 -lsleef ": 1}):
+            result = jt.code(
+                flat.shape, flat.dtype, [flat], data={"base": float(base)},
+                cpu_header="""
+                #include <immintrin.h>
+                extern "C" __m256 Sleef_powf8_u10avx2(__m256, __m256);
+                """,
+                cpu_src="""
+                const __m256 b = _mm256_set1_ps(data.at("base"));
+                for (int64_t i = 0; i < in0_shape0; i += 8) {
+                    __m256 x = _mm256_loadu_ps(in0_p + i);
+                    _mm256_storeu_ps(out0_p + i, Sleef_powf8_u10avx2(b, x));
+                }
+                """)
         return result.reshape(exponent.shape).detach()
 
 
