@@ -258,6 +258,15 @@ class Conv1d(jt.Module):
             raise ValueError("Input shape must be `(N, C, L)`!")
         N,C,D = x.shape
         assert C==self.in_channels
+        from os import getenv
+        if (jt.flags.use_cuda and jt.flags.no_grad and self.bias is None
+                and self.groups == C == self.out_channels and self.padding_mode == "zeros"
+                and self.padding == (0, 0) and self.kernel_size[0] <= 32
+                and x.dtype == "bfloat16" and self.weight.dtype == "bfloat16"
+                and getenv("JITTOR_TORCH_AUDIO_FP32") == "1"):
+            # Depthwise spatial reduction should not round every tap to BF16.
+            return jt.nn.conv1d(x.float32(), self.weight.float32(), stride=self.stride[0],
+                                dilation=self.dilation[0], groups=C).cast(x.dtype)
         self._conv[0].weight = self.weight.unsqueeze(-1)
         # The bias needs the same re-sync as the weight, and for the same
         # reason: the inner Conv is held in a list to escape module traversal,

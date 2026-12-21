@@ -33,6 +33,11 @@ def glu(input, dim=-1):
         raise RuntimeError(f"Halving dimension must be even, but dimension {dim} is size {size}")
     half = size // 2
     a, b = input.split([half, half], dim=dim)
+    from os import getenv
+    if (jt.flags.use_cuda and jt.flags.no_grad and input.dtype == "bfloat16"
+            and getenv("JITTOR_TORCH_AUDIO_FP32") == "1"):
+        # Round once after gating, keeping the sigmoid in the compute dtype.
+        return (a.float32() * b.float32().sigmoid()).cast(input.dtype)
     return a * b.sigmoid()
 
 
