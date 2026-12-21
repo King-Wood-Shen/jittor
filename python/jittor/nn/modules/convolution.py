@@ -3,6 +3,7 @@
 import math
 
 import jittor as jt
+from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 from jittor.misc import _pair
 from jittor.nn.functional.convolution import same_padding_pairs
 
@@ -262,7 +263,7 @@ class Conv1d(jt.Module):
         if (jt.flags.use_cuda and jt.flags.no_grad and self.bias is None
                 and self.groups == C == self.out_channels and self.padding_mode == "zeros"
                 and self.padding == (0, 0) and self.kernel_size[0] <= 32
-                and x.dtype == "bfloat16" and self.weight.dtype == "bfloat16"
+                and _jittor_dtype_name(x.dtype) == "bfloat16" and _jittor_dtype_name(self.weight.dtype) == "bfloat16"
                 and getenv("JITTOR_TORCH_AUDIO_FP32") == "1"):
             # Depthwise spatial reduction should not round every tap to BF16.
             return jt.nn.conv1d(x.float32(), self.weight.float32(), stride=self.stride[0],
