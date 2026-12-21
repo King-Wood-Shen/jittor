@@ -187,3 +187,20 @@ def test_short_math_rows_mask_and_gradient():
             np.testing.assert_allclose(value.numpy(), ref, rtol=2e-5, atol=1e-7)
             np.testing.assert_array_equal(value.numpy()[0], 0)
         assert jt.core.backend_fallback_count() == before
+
+
+@pytest.mark.parametrize("group", [5, 7, 8])
+def test_math_head_repeat_adjoint(group):
+    from jittor.compat.torch.installers.nn.attention import _math_expand_heads
+    with jt.flag_scope(use_cuda=1):
+        rng = np.random.default_rng(72)
+        x = torch.ones((1, 2, 32, 64), device="cuda", requires_grad=True)
+        dy = rng.normal(size=(1, 2, group, 32, 64)).astype(np.float32)
+        grad = torch.tensor(dy.reshape(1, 2 * group, 32, 64), device="cuda")
+        y = _math_expand_heads(grad, x, "value")
+        dx, = torch.autograd.grad(y, x, grad_outputs=grad)
+        lanes = [dy[:, :, i].copy() for i in range(4)]
+        for i in range(4, group):
+            lanes[i % 4] += dy[:, :, i]
+        assert dx.is_cuda
+        np.testing.assert_array_equal(dx.detach().cpu().numpy(), sum(lanes))

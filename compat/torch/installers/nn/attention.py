@@ -366,12 +366,36 @@ def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
             and key.shape[-2] == value.shape[-2])
 
 
+class _MathHeadRepeat(jt.Function):
+    """Keep four FP32 partial sums for short, non-contiguous head reductions."""
+
+    def execute(self, tensor, group):
+        self.group = group
+        return tensor.repeat_interleave(group, dim=1)
+
+    def grad(self, grad_out):
+        batch, heads, seq, width = grad_out.shape
+        grouped = grad_out.reshape(batch, heads // self.group, self.group, seq, width)
+        lanes = [grouped[:, :, i] for i in range(4)]
+        for i in range(4, self.group):
+            lanes[i % 4] = lanes[i % 4] + grouped[:, :, i]
+        return ((lanes[0] + lanes[1]) + lanes[2]) + lanes[3], None
+
+
+def _math_expand_heads(query, tensor, name):
+    from jittor.nn.functional.attention import _expand_heads
+    group = query.shape[1] // tensor.shape[1]
+    if 4 < group <= 8 and tensor.shape[-2] * tensor.shape[-1] >= 1024:
+        return _MathHeadRepeat.apply(tensor, group)
+    return _expand_heads(query, tensor, name)
+
+
 def scaled_dot_product_attention(query, key, value, attn_mask=None,
                                  dropout_p=0.0, is_causal=False,
                                  scale=None, enable_gqa=False, **kw):
     del kw
     if _bf16_math_requested(query, key, value, attn_mask, dropout_p, scale, enable_gqa):
-        from jittor.nn.functional.attention import _ExplicitMathAttention, _expand_heads, _opmath_scope
+        from jittor.nn.functional.attention import _ExplicitMathAttention, _opmath_scope
         # Match Torch math SDPA's split scaling in FP32. Selecting this
         # path before the cached route also excludes fused FP32 kernels.
         factor = 1.0 / _math.sqrt(query.shape[-1]) if scale is None else scale
@@ -379,12 +403,14 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
         _NATIVE_LAST_FUSED[0] = None
         with _opmath_scope(query):
             q = query.float32() * (-root if factor < 0 else root)
-            k = key.float32() * root
+            k = key.float32()
             v = value.float32()
             if enable_gqa:
                 # Reduce repeated head gradients in FP32 before casting back to BF16.
-                k = _expand_heads(q, k, "key")
-                v = _expand_heads(q, v, "value")
+                k = _math_expand_heads(q, k, "key")
+                v = _math_expand_heads(q, v, "value")
+            # Scale each head adjoint before the FP32 group reduction.
+            k = k * root
             out = _ExplicitMathAttention.forward_or_apply(
                 q, k, v, attn_mask, bool(is_causal), 1.0)
             return _compatibility_owner(jt).as_tensor(out.cast(query.dtype))
