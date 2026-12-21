@@ -7,6 +7,7 @@ resolving to the same objects.
 """
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
+import os as _os
 import numpy as np
 from typing import Any, Dict, List, cast
 import jittor as jt
@@ -132,7 +133,19 @@ def _get_total_norm_device(grads, norm_type=2.0, error_if_nonfinite=False,
     p = float(norm_type)
     acc_dtype = "float64" if any(_jittor_dtype_name(g.dtype) == "float64" for g in grads) else "float32"
 
-    if p == 0.0:
+    if (p == 2.0 and not shard_reduce and jt.flags.use_cuda
+            and _os.getenv("JITTOR_TORCH_MIXED_NORM") == "1"
+            and {_jittor_dtype_name(g.dtype) for g in grads} == {"float32", "bfloat16"}):
+        # The scalar norm inherits the input dtype before stack promotes
+        # mixed scalars. Rounding only the final coefficient is too late.
+        norms = []
+        for grad in grads:
+            x = grad.cast("float32")
+            norm = jt.sqrt((x * x).sum()).cast(grad.dtype)
+            norms.append(norm.cast("float32").reshape((1,)))
+        values = jt.concat(norms)
+        total = jt.sqrt((values * values).sum())
+    elif p == 0.0:
         # torch first computes each tensor's zero-norm, then the zero-norm of
         # those scalars: this counts tensors containing at least one nonzero.
         nonempty = []
