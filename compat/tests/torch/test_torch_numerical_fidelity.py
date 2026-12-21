@@ -2014,6 +2014,18 @@ class TestTorchNumericalFidelity(unittest.TestCase):
         self.assertIs(torch.outer, numerical.outer)
         self.assertEqual(numerical.outer.__name__, "outer")
 
+    def test_outer_keeps_float32_under_cuda_autocast(self):
+        if not torch.cuda.is_available():
+            self.skipTest("requires CUDA")
+        seq = torch.tensor([1., 257., 511.], device="cuda", dtype=torch.float32)
+        inv = torch.tensor([1., 0.125, 0.0625], device="cuda", dtype=torch.float32)
+        expected = torch.outer(seq, inv)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            result = torch.outer(seq, inv)
+            self.assertEqual(result.dtype, torch.float32)
+            self.assertTrue(torch.equal(result, expected))
+            self.assertTrue(torch.is_autocast_enabled())
+
     def test_outer_fidelity_is_queryable_and_conservative(self):
         numerical = importlib.import_module(
             "jittor.compat.torch.installers.numerical")

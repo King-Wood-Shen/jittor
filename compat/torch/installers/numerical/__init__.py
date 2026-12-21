@@ -17,7 +17,7 @@ from collections import namedtuple as _namedtuple
 
 from ...functional import _diff, _isin, _repeat_interleave, _trapz
 
-from ...amp import autocast as _autocast
+from ...amp import _preserve_autocast_arithmetic, autocast as _autocast
 
 from ...nested import _NestedTensor
 
@@ -430,7 +430,19 @@ _NATIVE_OWNER_FIDELITY_DETAIL = (
     "keyword semantics are not implemented, and out is not accepted"
 )
 
-outer = jt.outer
+_native_outer = jt.outer
+
+
+def outer(x, y):
+    # The native outer kernel uses multiply directly, bypassing Tensor.__mul__.
+    if (_preserve_autocast_arithmetic()
+            and _jittor_dtype_name(getattr(x, "dtype", None)) == "float32"
+            and _jittor_dtype_name(getattr(y, "dtype", None)) == "float32"):
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            return _native_outer(x, y)
+    return _native_outer(x, y)
+
+
 
 register_fidelity(
     "torch.outer",
