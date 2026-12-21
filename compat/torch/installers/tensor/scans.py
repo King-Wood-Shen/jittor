@@ -29,6 +29,19 @@ def cumsum(input, dim=-1, dtype=None, out=None, axis=None, **kwargs):
     """Return a cumulative sum along ``dim`` with Torch's dtype promotion."""
     from importlib import import_module as _import_module
     _owner = _import_module(__package__)
+    if (_owner.jt.flags.no_grad and _owner.jt.flags.use_cuda
+            and dtype is None and out is None and axis is None and not kwargs
+            and isinstance(input, _owner.jt.Var) and input.ndim == 4
+            and isinstance(dim, int) and dim == 1 and input.shape[0] == 1
+            and tuple(input.shape[2:]) == (1, 1)
+            and _jittor_dtype_name(input.dtype) == "float32"
+            and input._storage_is_contiguous()):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_ROWS") == "1":
+            from jittor.backends.cuda.kernels.math.ordered_rows import scan_vector
+            scanned = scan_vector(input)
+            if scanned is not None:
+                return scanned
     return _owner._cumulative(
         _owner._NATIVE_CUMSUM, input, dim if axis is None else axis, dtype, out)
 
