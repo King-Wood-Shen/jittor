@@ -243,6 +243,16 @@ def _torch_var_sum(self, *a, **k):
         raise IndexError(
             "Dimension out of range (expected to be in range of [-1, 0], "
             "but got %d)" % int(dims[0]))
+    if (not a and out is None and dt is None and self.ndim == 2
+            and k.keys() <= {"dim", "dims", "keepdims"}
+            and k.get("dim", k.get("dims")) in (-1, 1, (-1,), (1,))
+            and jt.flags.use_cuda and _jittor_dtype_name(self.dtype) == "float32"):
+        from os import getenv
+        if getenv("JITTOR_TORCH_SHORT_ROW_SUM") == "1":
+            from jittor.backends.cuda.kernels.math.logsumexp_rows import short_row_sum
+            reduced = short_row_sum(self)
+            if reduced is not None:
+                return reduced if k.get("keepdims") else reduced.reshape((self.shape[0],))
     result = _orig_var_sum(self, *a, **k)
     if out is not None:
         out.assign(result)
