@@ -28,6 +28,25 @@ def _gumbel_softmax(logits, tau=1.0, hard=False, eps=1e-10, dim=-1):
         y = (y_hard - y).stop_grad() + y            # straight-through estimator
     return y
 
+def _normalize(input, p=2, dim=1, eps=1e-12):
+    from ...amp import autocast, autocast_is_enabled, _var_device_type
+    from jittor.nn.functional.vector import normalize as native_normalize
+
+    if not (p == 2 and eps > 0 and isinstance(input, jt.Var)
+            and _jittor_dtype_name(input.dtype) in ("float16", "bfloat16")
+            and autocast_is_enabled("cuda") and _var_device_type(input) == "cuda"):
+        return native_normalize(input, p=p, dim=dim, eps=eps)
+
+    # Autocast norm and division separately so both adjoints round back to
+    # the input dtype before accumulating at the shared input.
+    with autocast("cuda", enabled=False), jt.flag_scope(amp_reg=0):
+        numerator = input.float()
+        norm_input = input.float()
+        squared = (norm_input * norm_input).sum(dim=dim, keepdim=True)
+        # Bound the radicand before sqrt to keep its adjoint finite at zero.
+        return numerator / squared.clamp_min(eps * eps).sqrt()
+
+
 def _rms_norm(input, normalized_shape, weight=None, eps=None):
     if eps is None:
         eps = 1.1920929e-07                          # finfo(float32).eps, torch default
@@ -342,6 +361,7 @@ def _install_functional(ctx):
                 setattr(F, fname, fobj)
     else:
         F = nn.functional
+    F.normalize = _normalize
     if hasattr(nn, "relu"): F.relu = nn.relu
     _jt_conv1d = nn.conv1d
     _jt_conv2d = nn.conv2d
@@ -501,7 +521,7 @@ def _install_functional(ctx):
         Fidelity.APPROXIMATE, "Shared-owner Philox on contiguous CUDA float32; other "
         "layouts and dtypes use native dropout; inplace is unsupported")
     register_api_bindings(F, 'torch.nn.functional',
-        ('celu', 'cross_entropy', 'ctc_loss', 'embedding', 'gelu', 'gumbel_softmax', 'interpolate', 'layer_norm', 'linear', 'log_softmax', 'logsigmoid', 'pixel_shuffle', 'pixel_unshuffle', 'poisson_nll_loss', 'relu', 'rms_norm', 'selu', 'softmax', 'softmin', 'tanhshrink', 'threshold', 'triplet_margin_loss') + tuple(()),
+        ('celu', 'cross_entropy', 'ctc_loss', 'embedding', 'gelu', 'gumbel_softmax', 'interpolate', 'layer_norm', 'linear', 'log_softmax', 'logsigmoid', 'normalize', 'pixel_shuffle', 'pixel_unshuffle', 'poisson_nll_loss', 'relu', 'rms_norm', 'selu', 'softmax', 'softmin', 'tanhshrink', 'threshold', 'triplet_margin_loss') + tuple(()),
         Fidelity.APPROXIMATE, 'Native neural-network mathematics with Torch argument adaptation; dtype, backend, and optional parameter restrictions apply')
     register_api_bindings(F, "torch.nn.functional",
         ("binary_cross_entropy", "cosine_embedding_loss", "gaussian_nll_loss",
