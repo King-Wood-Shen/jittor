@@ -445,6 +445,14 @@ def onnx_export(*args, **kwargs):
 def _api_rsqrt(x):
     from ..amp import _preserve_autocast_arithmetic
     from jittor._core.dtypes import dtype_name
+    # Ordered inference uses the CUDA reciprocal root directly. Rounding
+    # the intermediate sqrt before division changes normalization outputs.
+    if (jt.flags.no_grad and jt.flags.use_cuda and isinstance(x, jt.Var)
+            and dtype_name(x.dtype) == "float32" and 0 < x.numel() < 2**31 - 256):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_ROWS") == "1":
+            from jittor.backends.cuda.kernels.nn.rms_norm_training_cuda import _DirectBf16Rsqrt
+            return _DirectBf16Rsqrt.apply(x)
     if (_preserve_autocast_arithmetic()
             and dtype_name(x.dtype) == "float32"):
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):

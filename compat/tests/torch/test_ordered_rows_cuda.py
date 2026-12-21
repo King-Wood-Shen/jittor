@@ -20,3 +20,17 @@ def test_ordered_rows_cuda(monkeypatch, width, length):
         assert y.is_cuda and y.dtype == torch.float32
         np.testing.assert_array_equal(y.cpu().numpy(), expected)
     assert jt.core.backend_fallback_count() == baseline
+
+
+def test_ordered_rsqrt_cuda(monkeypatch):
+    # Float32 input and output bits from the native CUDA rsqrt operation.
+    src = np.array([1061518996, 1060870008, 1060873479, 1060263379], dtype=np.uint32)
+    expected = np.array([1066515247, 1066764089, 1066762706, 1067015191], dtype=np.uint32)
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_ROWS", "1")
+    baseline = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        x = torch.tensor(src.view(np.float32), device="cuda")
+        y = torch.rsqrt(x)
+        assert y.is_cuda and y.dtype == torch.float32
+        np.testing.assert_array_equal(y.cpu().numpy().view(np.uint32), expected)
+    assert jt.core.backend_fallback_count() == baseline
