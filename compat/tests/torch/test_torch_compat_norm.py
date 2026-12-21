@@ -289,6 +289,33 @@ class TestLayerNorm(Base):
                         msg="ln dynamic rows shared source")
 
     @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
+    def test_ln_inference_bfloat16_width_1152(self):
+        # 288 groups of four values give the first warp an extra group.
+        # Put all row variation in that tail so omitting it changes every result.
+        from unittest.mock import patch
+        from importlib import import_module
+        backend = import_module("jittor.backends.cuda.kernels.nn.layer_norm_cuda")
+        rows = np.zeros((2, 3, 1152), dtype=np.float32)
+        rows[..., 1024:] = np.arange(1, 7, dtype=np.float32).reshape(2, 3, 1)
+        weight = np.tile(np.array([1.0, 0.5], np.float32), 576)
+        bias = np.tile(np.array([0.125, -0.25], np.float32), 576)
+        eps = 1e-6
+        mean = rows.mean(axis=-1, keepdims=True)
+        var = rows.var(axis=-1, keepdims=True)
+        reference = (rows - mean) / np.sqrt(var + eps) * weight + bias
+        with jt.flag_scope(use_cuda=1), jt.no_grad():
+            x, w, b, expected = [t(v, device="cuda").bfloat16()
+                                 for v in (rows, weight, bias, reference)]
+            with patch.object(backend, "_bf16_welford_affine_source",
+                              wraps=backend._bf16_welford_affine_source) as source:
+                actual = F.layer_norm(x, (1152,), w, b, eps)
+                source.assert_called_once_with(1152, eps)
+            self.assertTrue(actual.is_cuda)
+            self.assertEqual(actual.dtype, x.dtype)
+            np.testing.assert_array_equal(actual.float().cpu().numpy(),
+                                          expected.float().cpu().numpy())
+
+    @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
     def test_ln_no_grad_cuda_bfloat16_private_opt_in(self):
         rng = np.random.RandomState(220)
         x_np = rng.randn(2, 5, 1536).astype("float32")
