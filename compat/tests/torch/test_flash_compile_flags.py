@@ -1,5 +1,6 @@
 """Check isolation of the standalone FlashAttention compiler policy."""
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,7 +13,13 @@ class TestFlashCompileFlags(unittest.TestCase):
     def test_upstream_math_is_opt_in(self):
         key = "JITTOR_FLASH_ATTN_UPSTREAM_MATH"
         with TemporaryDirectory() as tmp, patch.dict(os.environ):
-            root = Path(tmp)
+            source = os.environ.get("JITTOR_FLASH_ATTN_JITTOR_SRC")
+            root = Path(source or tmp)
+            if not source:
+                subprocess.run(["git", "init", "-q", tmp], check=True)
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=Fixture",
+                                "-c", "user.email=fixture@example.invalid",
+                                "commit", "--allow-empty", "-qm", "fixture"], check=True)
             os.environ.pop(key, None)
             default = fa._official_flags()
             dirs = (fa._official_build_dir, fa._official_packed_build_dir)
