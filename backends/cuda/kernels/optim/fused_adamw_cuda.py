@@ -84,7 +84,7 @@ def _cuda_fused_adamw_updates(entries, lr, beta1, beta2, weight_decay, eps,
                 [entries[i][0] for i in batch], [entries[i][1] for i in batch],
                 [entries[i][2] for i in batch], [entries[i][3] for i in batch],
                 step, float(lr), float(beta1), float(beta2), float(weight_decay), float(eps),
-                subtract_decay and dtype == "float32")
+                subtract_decay and dtype in ("float32", "bfloat16"))
             for position, index in enumerate(batch):
                 results[index] = (out[position], out[count + position], out[2 * count + position])
     return results
