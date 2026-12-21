@@ -119,6 +119,13 @@ VarPtr BroadcastToOp::grad(Var* out, Var* dout, Var* v, int v_index) {
         construction_target_backend(dout) == BackendId::Cuda) {
         const char* ordered = std::getenv("JITTOR_TORCH_ORDERED_HEAD_GRAD");
         if (ordered && string(ordered) == "1") {
+            // AmpGradGuard replays the forward autocast policy. Without a
+            // local override the binary additions round each lane to BF16.
+            struct AccumulationScope {
+                int saved = amp_reg;
+                AccumulationScope() { amp_reg |= amp_prefer32; }
+                ~AccumulationScope() { amp_reg = saved; }
+            } accumulation_scope;
             static auto slice = op_constructor<VarPtr, Var*, VarSlices&&>("getitem");
             static auto cast = op_constructor<VarPtr, Var*, NanoString>("unary");
             static auto binary = op_constructor<VarPtr, Var*, Var*, NanoString>("binary");

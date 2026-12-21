@@ -23,3 +23,24 @@ def test_expand_heads_cuda(monkeypatch, count):
         assert x.grad.is_cuda and x.grad.dtype == torch.bfloat16
         np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.ones(x.shape))
     assert jt.core.backend_fallback_count() == before
+
+
+def test_expand_heads_autocast_cuda(monkeypatch):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_HEAD_GRAD", "1")
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        x = torch.ones((2, 2, 1, 3, 16), device="cuda", dtype=torch.bfloat16,
+                       requires_grad=True)
+        baseline = jt.flags.amp_reg
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y = x.expand(-1, -1, 7, -1, -1)
+            assert y.stride(2) == 0
+        seed = np.zeros(y.shape, dtype=np.float32)
+        # The first sample loses one in a lane, the second in the merge.
+        seed[0, :, 0], seed[0, :, 4], seed[0, :, 1] = 256, 1, -256
+        seed[1, :, 0], seed[1, :, 1], seed[1, :, 2] = 256, 1, -256
+        y.backward(torch.tensor(seed, device="cuda", dtype=torch.bfloat16))
+        assert jt.flags.amp_reg == baseline
+        assert x.grad.is_cuda and x.grad.dtype == torch.bfloat16
+        np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.ones(x.shape))
+    assert jt.core.backend_fallback_count() == before
