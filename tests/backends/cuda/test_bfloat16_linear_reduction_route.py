@@ -174,3 +174,24 @@ def test_grad_route_respects_real_layout_device_amp_and_size(boundary):
             assert not route._supports_full_reduction_bf16_backward(x, weight, bias)
             assert route.lt_linear_cuda(x, weight, bias) is None
     assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize("autocast", [False, True])
+def test_default_bf16_frozen_projection_replay(autocast):
+    jt, route = _route_runtime()
+    initial = jt.core.backend_fallback_count()
+    values = _route_values(dyadic=True)
+    with jt.flag_scope(use_cuda=1, amp_reg=0), _reduction_policy(jt, 0):
+        args = _route_tensors(jt, values, (True, False, False))
+        with jt.flag_scope(amp_reg=int(jt.amp_flags.prefer_bfloat16) if autocast else 0):
+            with jt.no_grad():
+                frozen = route.lt_linear_cuda(*args)
+            replay = route.lt_linear_cuda(*args)
+        assert frozen is not None and replay is not None
+        np.testing.assert_array_equal(_route_host(replay), _route_host(frozen))
+        dx = jt.grad(replay.float32().sum(), args[0])
+        expected = _bf16(values[1].astype(np.float64).sum(axis=0))
+        np.testing.assert_array_equal(_route_host(dx), np.broadcast_to(expected, values[0].shape))
+        for mask in ((True, True, False), (True, False, True)):
+            assert route.lt_linear_cuda(*_route_tensors(jt, values, mask)) is None
+    assert jt.core.backend_fallback_count() == initial
