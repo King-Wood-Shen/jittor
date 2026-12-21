@@ -284,6 +284,17 @@ def _index_add_inplace(self, dim, index, source, *, alpha=1):
 def _plain_reduce(name, self, *a, **k):
     orig = get_install_context(jt).state["tensor_shape_api"]["reductions"][name]
     a, k = _norm_reduce_kw(a, k)
+    if (name == "mean" and jt.flags.no_grad and jt.flags.use_cuda and not a
+            and self.ndim == 3 and k in ({"dims": (-1,), "keepdims": True},
+                                         {"dims": (2,), "keepdims": True})
+            and _jittor_dtype_name(self.dtype) == "float32"
+            and self._storage_is_contiguous()):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_MEAN") == "1":
+            from jittor.backends.cuda.kernels.math.ordered_rows import mean_last_axis
+            result = mean_last_axis(self)
+            if result is not None:
+                return result
     return orig(self, *a, **k)
 
 

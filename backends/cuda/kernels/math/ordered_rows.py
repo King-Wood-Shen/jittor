@@ -59,3 +59,15 @@ def scan_vector(x):
         return None
     return jt.code(list(x.shape), "float32", [x], cuda_header=_KERNELS,
                    cuda_src=f"ordered_scan_f32<<<1,32>>>(in0_p,out0_p,{size});")
+
+
+def mean_last_axis(x):
+    """Use a single warp and four accumulators per lane for aligned rows."""
+    width = int(x.shape[-1])
+    rows = int(x.shape[0]) * int(x.shape[1])
+    if width < 128 or width > 2048 or width % 128 or not 1 <= rows <= 65535:
+        return None
+    total = jt.code([x.shape[0], x.shape[1], 1], "float32", [x],
+                    cuda_header=_KERNELS,
+                    cuda_src=f"ordered_row_sum_f32<<<{rows},32>>>(in0_p,out0_p,{width});")
+    return total * (1.0 / width)

@@ -34,3 +34,25 @@ def test_ordered_rsqrt_cuda(monkeypatch):
         assert y.is_cuda and y.dtype == torch.float32
         np.testing.assert_array_equal(y.cpu().numpy().view(np.uint32), expected)
     assert jt.core.backend_fallback_count() == baseline
+
+
+@pytest.mark.parametrize("width", [128, 1536, 2048])
+def test_ordered_mean_cuda(monkeypatch, width):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_MEAN", "1")
+    a = np.random.default_rng(73).normal(size=(2, 7, width)).astype(np.float32)
+    lanes = np.zeros((14, 32, 4), dtype=np.float32)
+    for tile in a.reshape(14, -1, 32, 4).transpose(1, 0, 2, 3):
+        lanes += tile
+    sums = lanes[:, :, 0].copy()
+    for j in range(1, 4):
+        sums += lanes[:, :, j]
+    for half in (16, 8, 4, 2, 1):
+        sums = sums[:, :half] + sums[:, half:]
+    expected = sums.reshape(2, 7, 1) * np.float32(1 / width)
+    baseline = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        x = torch.tensor(a, device="cuda")
+        y = x.mean(-1, keepdim=True)
+        assert y.is_cuda and y.dtype == torch.float32
+        np.testing.assert_array_equal(y.cpu().numpy(), expected)
+    assert jt.core.backend_fallback_count() == baseline
