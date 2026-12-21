@@ -8,7 +8,9 @@ from jittor.compat.shim.backends import flash_attention as fa
 
 
 class FlashBuildMathTest(unittest.TestCase):
-    def test_flags_and_cache_identity(self):
+    # Keep the source revision constant even when the test is staged outside Git.
+    @patch.object(fa.subprocess, "check_output", return_value="a" * 40)
+    def test_flags_and_cache_identity(self, revision):
         key = "JITTOR_FLASH_ATTN_BUILD_MATH"
         root = Path(__file__).resolve().parent
         with patch.dict(os.environ), patch.object(fa, "_official_head_dims", return_value=["128"]), \
