@@ -64,6 +64,22 @@ class TestCudnnFusedAttention(unittest.TestCase):
         self.scope.__enter__()
         self.addCleanup(self.scope.__exit__, None, None, None)
 
+    def test_support_probe_preserves_cuda_rng(self):
+        if self.kernel._library() is None:
+            self.skipTest("cuDNN frontend unavailable")
+        self.kernel._supported_shapes.clear()
+        backend = jt.compile_extern.get_library("curand", load=True)
+        device = int(jt.current_device())
+
+        def position():
+            jt.sync_all(True)
+            return backend.curand_generator_seed(device), backend.curand_generator_offset(device)
+
+        before = position()
+        self.kernel._warn_if_unusable()
+        self.assertTrue(self.kernel._supported_shapes)
+        self.assertEqual(before, position())
+
     def _ran_on_cudnn(self):
         # The kernel asks cuDNN once per shape; an answer of True is a call
         # it then served.
