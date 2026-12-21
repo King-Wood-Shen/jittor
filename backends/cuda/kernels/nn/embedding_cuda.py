@@ -23,11 +23,11 @@ class _DenseRows(jt.Function):
         return jt.code(
             (rows, width), values.dtype, [values.contiguous(), ids.contiguous()],
             cuda_src=r"""
-            // Each block owns disjoint columns. Within a group of 32 input
-            // positions the first occurrence owns that row. Round the FP32
-            // subtotal to BF16 before adding it to the previous BF16 value.
             __global__ static void dense_rows(const in0_type *values, const in1_type *ids,
                     out0_type *out, int n, long long rows, int width) {
+                // Each block owns disjoint columns. Within a group of 32 input
+                // positions the first occurrence owns that row. Round the FP32
+                // subtotal to BF16 before adding it to the previous BF16 value.
                 const int col = blockIdx.x * 32 + threadIdx.x;
                 for (int start = 0; start < n; start += 32) {
                     const int stop = min(n, start + 32);
