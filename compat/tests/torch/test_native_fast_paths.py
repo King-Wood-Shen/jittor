@@ -1150,6 +1150,19 @@ class TestNativeModuleDispatch(unittest.TestCase):
         self.assertEqual(tuple(x.grad.shape), (3, 16))
 
 
+    @unittest.skipUnless(_CUDA_KERNELS, "CUDA LayerNorm")
+    def test_fp16_layer_norm_repeated_welford(self):
+        from jittor.backends.cuda.kernels.nn.layer_norm_cuda import _layer_norm_no_grad_cuda
+        norm = torch.nn.LayerNorm(1024).to(device="cuda", dtype=torch.float16)
+        outer = torch.nn.Sequential(norm)
+        with torch.no_grad():
+            x = torch.randn(576, 1024, device="cuda", dtype=torch.float16) * 3 + 1
+            want = _layer_norm_no_grad_cuda(x, (1024,), norm.weight, norm.bias, norm.eps)
+            for _ in range(2):
+                got = outer(x)
+                self.assertEqual(got.dtype, want.dtype)
+                np.testing.assert_array_equal(got.float().numpy(), want.float().numpy())
+
     @unittest.skipUnless(_CUDA_KERNELS, "the native LayerNorm build is CUDA's")
     def test_a_layer_norm_at_inference(self):
         # Built natively from the source `_layer_norm_no_grad_cuda` builds, the

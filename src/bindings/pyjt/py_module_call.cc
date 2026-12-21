@@ -935,6 +935,11 @@ PyObject* layer_norm_inference(PyObject* dict, PyObject* x) {
         return nullptr;
     if (!no_grad && (!a->is_stop_grad() || !gamma->is_stop_grad() || !beta->is_stop_grad()))
         return nullptr;
+    // The CUDA relay uses Welford for nonempty FP16 affine rows of width
+    // 1024. The cached _affine_source below implements a different reduction.
+    if (hidden == 1024 && a->num > 0 && a->dtype() == ns_float16
+            && gamma->dtype() == ns_float16 && beta->dtype() == ns_float16)
+        return nullptr;
     PyObjHolder call_args(PyTuple_Pack(5, x, shape, weight, bias, eps));
     PyObjHolder chosen(kernel_select(layer_norm_name, call_args.obj, nullptr));
     if (!chosen.obj || chosen.obj != layer_norm_impl) {
