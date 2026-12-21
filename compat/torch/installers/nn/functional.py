@@ -251,6 +251,28 @@ def _cross_entropy_impl(input, target, weight=None, size_average=None,
         return wloss.mean()        # torch divides the soft-target loss by N
     if not label_smoothing:
         ii = -100 if ignore_index is None else ignore_index
+        # For short rows, retain the rounded log probabilities for both
+        # NLL and its adjoint instead of subtracting an unshifted logsumexp.
+        from os import getenv
+        if (getenv("JITTOR_TORCH_SHORT_CE") == "1" and jt.flags.use_cuda
+                and input.ndim == 2 and 0 < input.shape[1] <= 32
+                and _jittor_dtype_name(input.dtype) == "float32"
+                and isinstance(target, jt.Var) and target.ndim == 1
+                and _jittor_dtype_name(target.dtype) == "int64"
+                and input.shape[0] == target.shape[0] and weight is None
+                and isinstance(ii, int) and input.is_cuda and target.is_cuda):
+            from jittor.nn.functional.loss import _check_reduction
+            _check_reduction(reduction)
+            logp = _log_softmax(input, dim=-1)
+            keep = target != ii
+            safe = jt.ternary(keep, target, jt.zeros_like(target))
+            nll = -logp.gather(1, safe.reshape((-1, 1))).reshape((-1,))
+            loss = jt.ternary(keep, nll, jt.zeros_like(nll))
+            if reduction == "none":
+                return loss
+            if reduction == "sum":
+                return loss.sum()
+            return loss.sum() / keep.float32().sum()
         return _jt_ce(input, target, weight=weight, ignore_index=ii,
                       reduction=reduction)
     C = int(input.shape[1]) if input.ndim >= 2 else int(input.shape[-1])
