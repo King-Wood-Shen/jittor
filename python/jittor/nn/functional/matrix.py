@@ -707,6 +707,23 @@ def matmul(a, b):
             )
             if fast is not None:
                 return _keep_operand_grads(a, b, aa, bb, fast)
+        # A leading singleton does not replicate either batch. Align the
+        # ranks before dispatch to avoid rounding each BF16 product separately.
+        if (jt.flags.no_grad and jt.flags.use_cuda and min(len_a, len_b) >= 3
+                and abs(len_a - len_b) == 1 and a.dtype == b.dtype
+                and _jittor_dtype_name(a.dtype) == "bfloat16"):
+            from os import getenv
+            if getenv("JITTOR_TORCH_SINGLETON_BMM") == "1":
+                larger, smaller = (a, b) if len_a > len_b else (b, a)
+                if (larger.shape[0] == 1
+                        and tuple(larger.shape[1:-2]) == tuple(smaller.shape[:-2])
+                        and all(dim > 0 for dim in (*a.shape, *b.shape))):
+                    aa = a.squeeze(0) if len_a > len_b else a
+                    bb = b.squeeze(0) if len_b > len_a else b
+                    fast = _matmul_kernel_dispatch(
+                        "batched_matmul", aa.contiguous(), bb.contiguous(), False, False)
+                    if fast is not None:
+                        return fast.unsqueeze(0)
         if len_a >= 3 and len_a == len_b:
             # bmm
             # a: [..., n, m], b: [..., m, k], c:[..., n, k]
