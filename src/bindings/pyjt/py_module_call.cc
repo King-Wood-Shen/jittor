@@ -11,6 +11,7 @@
 #include "core/grad.h"
 #include "core/var_holder.h"
 #include "runtime/float32_precision.h"
+#include "runtime/jit_policy.h"
 #include <stdexcept>
 #include <tuple>
 #include "runtime/device_state.h"
@@ -96,7 +97,7 @@ PyObject* partial_type = nullptr;
 PyObject* group_norm_name = nullptr;
 PyObject* lt_linear_header = nullptr;
 PyObject* lt_linear_source_fn = nullptr;
-std::map<std::tuple<int64, int64, int64, bool>, string> lt_linear_sources;
+std::map<std::tuple<int64, int64, int64, bool, bool>, string> lt_linear_sources;
 string lt_linear_header_text;
 auto make_code = op_constructor<VarPtr, NanoVector, NanoString, vector<Var*>&&, string&&,
     vector<string>&&, string&&, string&&, vector<string>&&, string&&, DataMap&&, string&&>("code");
@@ -748,11 +749,20 @@ PyObject* linear_with_bias_inference(PyObject* dict, PyObject* x) {
     int64 rows = cin ? a->num / cin : 0;
     if (rows * cout * cin < (int64(1) << 18)) return nullptr;
     bool half = dtype == ns_float16;
-    auto key = std::make_tuple(rows, cin, cout, half);
+    // Match _lt_linear_forward on repeated module calls. The policy changes
+    // cuBLASLt split-K selection and therefore FP16 rounding.
+    bool strict_bias = half && rows > 1 && runtime_flag_cuda_kernel_math() == "strict";
+    auto key = std::make_tuple(rows, cin, cout, half, strict_bias);
     auto found = lt_linear_sources.find(key);
     if (found == lt_linear_sources.end()) {
-        PyObjHolder src(PyObject_CallFunction(lt_linear_source_fn, "LLLs",
-            (long long)rows, (long long)cin, (long long)cout, half ? "float16" : "float32"));
+        PyObjHolder args(Py_BuildValue("(LLLs)", (long long)rows, (long long)cin,
+            (long long)cout, half ? "float16" : "float32"));
+        if (!args.obj) return nullptr;
+        PyObjHolder kwargs(Py_BuildValue("{s:O}", "strict_fp16_bias",
+            strict_bias ? Py_True : Py_False));
+        if (!kwargs.obj) return nullptr;
+        PyObjHolder src(PyObject_Call(lt_linear_source_fn, args.obj, kwargs.obj));
+        if (!src.obj) return nullptr;
         Py_ssize_t size;
         const char* text = PyUnicode_AsUTF8AndSize(src.obj, &size);
         if (!text) return nullptr;

@@ -991,6 +991,20 @@ class TestNativeModuleDispatch(unittest.TestCase):
         torch.nn.Sequential(layer)(x).sum().backward()
         np.testing.assert_allclose(layer.bias.grad.numpy(), np.full(1024, 8.0), rtol=1e-5)
 
+    @unittest.skipUnless(_CUDA_KERNELS, "cuBLASLt requires CUDA")
+    def test_fp16_linear_bias_repeated_math_policy(self):
+        from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import lt_linear_cuda
+        layer = torch.nn.Linear(1024, 1024).to(device="cuda", dtype=torch.float16)
+        x = torch.randn(1, 576, 1024, device="cuda", dtype=torch.float16)
+        with torch.no_grad(), jt.flag_scope(amp_reg=0, auto_graph_replay=0):
+            for policy in ("strict", "default", "strict"):
+                with jt.flag_scope(cuda_kernel_math=policy):
+                    expected = lt_linear_cuda(x, layer.weight, layer.bias).float().numpy().copy()
+                    for _ in range(2):
+                        actual = layer(x)
+                        self.assertEqual(actual.dtype, torch.float16)
+                        np.testing.assert_array_equal(actual.float().numpy(), expected)
+
     def test_a_dropout_that_does_not_train_hands_back_its_input(self):
         x = torch.randn(4, 8, device=_cuda())
         drop = torch.nn.Dropout(0.5)
