@@ -1,6 +1,7 @@
 """FlashAttention official build implementation."""
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+import os
 import pathlib
 from types import ModuleType
 from typing import List, Optional, Tuple
@@ -51,7 +52,7 @@ def _official_packed_build_dir(root: pathlib.Path) -> str:
         _facade.swallowed("shim/backends/flash_attention.py _official_packed_build_dir: head = subprocess.check_output(", exc)
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
-    digest_key += "|direct_packed_forward=6"
+    digest_key += "|direct_packed_forward=7"
     # Numerical compile policy belongs in both the ELF path and import identity.
     digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
@@ -222,6 +223,16 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
         "-DUNFUSE_FMA",
     ]
+    # One numerical contract per process. Only opt in for workloads
+    # targeting the external flash-attn wheel's CUDA build flags.
+    mode = os.environ.get("JITTOR_FLASH_ATTN_BUILD_MATH", "torch")
+    if mode == "external":
+        common.remove("-DUNFUSE_FMA")
+        cuda.remove("-DUNFUSE_FMA")
+        cuda.remove("--prec-div=true")
+        cuda.append("--use_fast_math")
+    elif mode != "torch":
+        raise ValueError("JITTOR_FLASH_ATTN_BUILD_MATH must be torch or external")
     return common, cuda
 
 
