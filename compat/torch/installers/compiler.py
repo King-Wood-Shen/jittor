@@ -388,6 +388,13 @@ def onnx_export(*args, **kwargs):
 def _api_rsqrt(x):
     from ..amp import _preserve_autocast_arithmetic
     from jittor._core.dtypes import dtype_name
+    if (jt.flags.no_grad and jt.flags.use_cuda and isinstance(x, jt.Var)
+            and x.ndim == 2 and x.shape[-1] == 1
+            and dtype_name(x.dtype) == "float32" and 0 < x.numel() < 2**31 - 256):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_MEAN") == "1":
+            from jittor.backends.cuda.kernels.math.ordered_rows import direct_rsqrt
+            return direct_rsqrt(x)
     if (_preserve_autocast_arithmetic()
             and dtype_name(x.dtype) == "float32"):
         with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
