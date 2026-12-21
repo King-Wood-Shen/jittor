@@ -1140,11 +1140,12 @@ Tensor& sum_out(Tensor& out, const Tensor& self, IntArrayRef dims) {
     if (out.sizes().v != expected)
         throw std::runtime_error("jtorch::sum_out out shape does not match the reduced shape");
 
-    // Dense FlashAttention GQA uses [batch, sequence, kv_heads, groups, dim].
-    // Keep other ranks, axes, dtypes and long reductions on their existing path.
-    if (dtype == ScalarType::BFloat16 && rank == 5 && axes.size() == 1
-            && axes[0] == 3 && self.size(3) > 0 && self.size(3) <= 16
-            && self.size(4) > 1 && out.numel() > 0) {
+    // Dense and packed FlashAttention GQA share the trailing
+    // [kv_heads, groups, dim] layout. Packed input omits the batch axis.
+    if (dtype == ScalarType::BFloat16 && (rank == 4 || rank == 5)
+            && axes.size() == 1 && axes[0] == rank - 2
+            && self.size(rank - 2) > 0 && self.size(rank - 2) <= 16
+            && self.size(rank - 1) > 1 && out.numel() > 0) {
         c10::cuda::CUDAGuard guard(self.device());
         Tensor result = empty(IntArrayRef(expected),
             TensorOptions(dtype).device(DeviceType::CUDA));
@@ -1153,7 +1154,7 @@ Tensor& sum_out(Tensor& out, const Tensor& self, IntArrayRef dims) {
         grouped_bf16_sum_ordered<<<blocks, 256, 0,
             c10::cuda::getCurrentCUDAStream().stream()>>>(
                 self.data_ptr<__nv_bfloat16>(), result.data_ptr<__nv_bfloat16>(),
-                count, self.size(3), self.size(4));
+                count, self.size(rank - 2), self.size(rank - 1));
         if (cudaGetLastError() != cudaSuccess)
             throw std::runtime_error("jtorch::sum_out grouped BF16 kernel launch failed");
         // Preserve pending readers, storage aliases and the native write owner.

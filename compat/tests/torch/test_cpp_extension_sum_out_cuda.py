@@ -320,3 +320,17 @@ def test_grouped_bf16_sum_rounding_order_is_repeatable(ambient_amp, axis):
                 assert result.dtype == torch.bfloat16 and str(result.device) == 'cuda:0'
                 np.testing.assert_array_equal(result.float().cpu().numpy(), expected)
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_packed_gqa_uses_dense_bf16_reduction_order():
+    cuda_required()
+    # Lane zero cancels before lane one contributes its unit.
+    raw = np.zeros((8, 4, 7, 128), dtype=np.float32)
+    raw[:, :, 0, :] = 2 ** 25
+    raw[:, :, 1, :] = 1
+    raw[:, :, 4, :] = -(2 ** 25)
+    with forbid_backend_fallbacks():
+        x = torch.tensor(raw, dtype=torch.bfloat16, device='cuda')
+        result = extension().reduce_lazy(x, [-2], [8, 4, 128])
+        np.testing.assert_array_equal(result.float().cpu().numpy(),
+                                      np.ones((8, 4, 128), dtype=np.float32))
