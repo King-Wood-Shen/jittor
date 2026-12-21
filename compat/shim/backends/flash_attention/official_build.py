@@ -1,6 +1,7 @@
 """FlashAttention official build implementation."""
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+import os
 import pathlib
 from types import ModuleType
 from typing import List, Optional, Tuple
@@ -222,6 +223,13 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
         "-DUNFUSE_FMA",
     ]
+    # Opt in only for standalone FlashAttention builds matching upstream
+    # wheel math. Both extension cache keys include these compiler flags.
+    if os.environ.get("JITTOR_FLASH_ATTN_UPSTREAM_MATH") == "1":
+        common.remove("-DUNFUSE_FMA")
+        cuda.remove("-DUNFUSE_FMA")
+        cuda.remove("--prec-div=true")
+        cuda.append("--use_fast_math")
     return common, cuda
 
 
