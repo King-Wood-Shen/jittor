@@ -63,3 +63,58 @@ def _supports(x):
 @optional_kernel("math.logsumexp_rows", "cuda", dtypes=("float32",), supports=_supports)
 def logsumexp_rows(x):
     return _LogSumExpRows.apply(x)
+
+
+# For a small number of contiguous rows, halve the block before reducing
+# within a warp. Reducing each warp first changes the FP32 addition order.
+_SHORT_SUM = r"""
+__global__ static void short_sum(const float* x, float* out, int width) {
+    const int tid = threadIdx.x;
+    const float* row = x + blockIdx.x * width;
+    float lane[4] = {};
+    for (int i = tid * 4; i < width; i += blockDim.x * 4) {
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) lane[j] += row[i + j];
+    }
+    __shared__ float partial[256];
+    partial[tid] = lane[0] + lane[1] + lane[2] + lane[3];
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride >= 32; stride >>= 1) {
+        if (tid < stride) partial[tid] += partial[tid + stride];
+        __syncthreads();
+    }
+    if (tid < 32) {
+        float acc = partial[tid];
+        for (int stride = 16; stride; stride >>= 1)
+            acc += __shfl_down_sync(0xffffffff, acc, stride);
+        if (tid == 0) out[blockIdx.x] = acc;
+    }
+}
+int threads = 32;
+while (threads < 256 && threads * 8 <= in0_shape1) threads *= 2;
+short_sum<<<in0_shape0, threads>>>(in0_p, out0_p, in0_shape1);
+CHECK(cudaGetLastError() == cudaSuccess);
+"""
+
+
+class _ShortSum(jt.Function):
+    def execute(self, x):
+        self.shape = tuple(x.shape)
+        return jt.code([x.shape[0], 1], "float32", [x], cuda_src=_SHORT_SUM)
+
+    def grad(self, dy):
+        return None if dy is None else dy.expand(self.shape)
+
+
+def _short_rows_supported(x):
+    if (not jt.flags.use_cuda or int(x.placement_backend) not in (-1, 1)
+            or x.ndim != 2 or not x._storage_is_contiguous()):
+        return False
+    rows, width = map(int, x.shape)
+    return 0 < rows <= 2 and 128 <= width <= 2048 and width % 4 == 0
+
+
+@optional_kernel("math.short_row_sum", "cuda", dtypes=("float32",), supports=_short_rows_supported)
+def short_row_sum(x):
+    with jt.flag_scope(amp_reg=0):
+        return _ShortSum.apply(x)
