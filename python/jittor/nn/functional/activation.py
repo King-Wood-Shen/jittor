@@ -277,6 +277,14 @@ def gelu(x, approximate='none'):
         >>> nn.gelu(a)
         jt.Var([-0.134547   0.9882567  6.128115 ], dtype=float32)
     '''
+    # FP16 GELU evaluates erf and the following sum in float32. AMP can
+    # otherwise narrow the intermediate before adding one, losing the
+    # small negative tail even when the result is representable in FP16.
+    if (approximate == 'none' and jt.flags.amp_reg and jt.flags.use_cuda
+            and _jittor_dtype_name(x.dtype) == 'float16' and x.is_cuda):
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            return gelu(x, approximate=approximate)
+
     # Training keeps the exact BF16 forward and backward in one CUDA kernel
     # each. It has a separate dispatch name so its registration does not
     # disable the native no-grad GELU route below for other dtypes.

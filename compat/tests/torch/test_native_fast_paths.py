@@ -1171,6 +1171,25 @@ class TestNativeModuleDispatch(unittest.TestCase):
 
 
 class TestNativeGelu(unittest.TestCase):
+    @unittest.skipUnless(_CUDA_KERNELS, "FP16 autocast requires CUDA")
+    def test_float16_gelu_autocast_negative_tail(self):
+        values = [-4.5625, -4.359375, -3.828125, -2.14453125, 0., 2.9453125]
+        x = torch.tensor(values, dtype=torch.float16, device="cuda", requires_grad=True)
+        ref = torch.nn.functional.gelu(x)
+        dy = torch.ones_like(x)
+        expected, = torch.autograd.grad(ref, x, grad_outputs=dy)
+        with torch.autocast("cuda", dtype=torch.float16):
+            before = int(jt.flags.amp_reg)
+            y = torch.nn.functional.gelu(x)
+            self.assertEqual(int(jt.flags.amp_reg), before)
+        dx, = torch.autograd.grad(y, x, grad_outputs=dy)
+        self.assertEqual(y.dtype, torch.float16)
+        self.assertEqual(dx.dtype, torch.float16)
+        got = y.detach().float().cpu().numpy()
+        self.assertTrue(np.all(got[:4] < 0))
+        np.testing.assert_array_equal(got, ref.detach().float().cpu().numpy())
+        np.testing.assert_array_equal(dx.float().cpu().numpy(), expected.float().cpu().numpy())
+
     def test_the_native_build_matches_the_python_one(self):
         from jittor.nn.functional import activation
         native = activation._FAST_GELU
