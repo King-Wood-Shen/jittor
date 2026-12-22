@@ -147,11 +147,17 @@ __global__ void fused_adamw_kernel(AdamwLaunch launch, const float* step, float 
         // skipped on the device, parameters and moments untouched, as the
         // scaler would skip it on the host.
         shared_skip = skip_in_step && step[2] != 0.f;
-        // In double, as the per-parameter path computes them on the host:
-        // 1 - 0.999^t in float keeps about three digits for small t.
-        const double n = *step;
-        shared_step_size = (float)(rate / (1.0 - ::pow((double)beta1, n)));
-        shared_correction = (float)sqrt(1.0 - ::pow((double)beta2, n));
+        if (@if(SUBTRACT_DECAY, 1, 0)) {
+            // Explicit fused AdamW rounds the power before subtracting it
+            // from one. Wider intermediates change later parameter updates.
+            shared_step_size = rate / (1.f - ::powf(beta1, *step));
+            shared_correction = sqrtf(1.f - ::powf(beta2, *step));
+        } else {
+            // Keep the host-style double correction for the ordinary path.
+            const double n = *step;
+            shared_step_size = (float)(rate / (1.0 - ::pow((double)beta1, n)));
+            shared_correction = (float)sqrt(1.0 - ::pow((double)beta2, n));
+        }
         shared_decay = @if(SUBTRACT_DECAY, 1, 0)
             ? rate * weight_decay : 1.f - rate * weight_decay;
     }
