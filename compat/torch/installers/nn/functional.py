@@ -45,14 +45,22 @@ def _normalize(input, p=2, dim=1, eps=1e-12):
         squares = norm_input * norm_input
         if (len(input.shape) == 2 and input.shape[1] == 1024 and dim in (1, -1)
                 and _jittor_dtype_name(input.dtype) == "bfloat16"):
-            # CUDA vectorizes this row into 256 lanes. Each lane folds
-            # four adjacent products before the block halves its width.
-            lanes = squares.reshape((input.shape[0], 256, 4))
+            # A 512-thread CUDA block shares lanes across up to 16 rows.
+            # Sum strided vectors componentwise before combining their lanes.
+            rows = input.shape[0]
+            height = min(16, 1 << (max(1, int(rows)).bit_length() - 1))
+            width = min(256, 512 // height)
+            vectors = squares.reshape((rows, 256, 4))
+            lanes = vectors[:, :width, :]
+            for start in range(width, 256, width):
+                lanes = lanes + vectors[:, start:start + width, :]
             partial = lanes[:, :, 0]
             for offset in range(1, 4):
                 partial = partial + lanes[:, :, offset]
-            for half in (128, 64, 32, 16, 8, 4, 2, 1):
+            half = width // 2
+            while half:
                 partial = partial[:, :half] + partial[:, half:]
+                half //= 2
             squared = partial
         else:
             squared = squares.sum(dim=dim, keepdim=True)

@@ -66,3 +66,21 @@ def test_bfloat16_vectorized_row():
     g, = torch.autograd.grad(y.sum(), x)
     assert g.dtype == x.dtype
     np.testing.assert_array_equal(host(g)[0], np.full(1024, 8.))
+
+
+@pytest.mark.parametrize("rows, width", [(2, 256), (4, 128), (8, 64), (15, 64), (16, 32)])
+def test_bfloat16_block_height(rows, width):
+    values = np.random.default_rng(1297).standard_normal((rows, 1024)).astype("f")
+    x = torch.tensor(values, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        y = torch.nn.functional.normalize(x, dim=1)
+    v = host(x)
+    groups = (v * v).reshape(rows, -1, width, 4)
+    lanes = np.add.accumulate(groups, axis=1)[:, -1]
+    sums = np.add.accumulate(lanes, axis=2)[:, :, -1]
+    while sums.shape[1] > 1:
+        left, right = np.split(sums, 2, axis=1)
+        sums = left + right
+    np.testing.assert_array_equal(host(y), v / np.sqrt(sums))
+    grad, = torch.autograd.grad(y.sum(), x)
+    assert grad.is_cuda and grad.dtype == x.dtype and np.isfinite(host(grad)).all()
