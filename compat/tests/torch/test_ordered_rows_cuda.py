@@ -56,3 +56,17 @@ def test_ordered_mean_cuda(monkeypatch, width):
         assert y.is_cuda and y.dtype == torch.float32
         np.testing.assert_array_equal(y.cpu().numpy(), expected)
     assert jt.core.backend_fallback_count() == baseline
+
+
+def test_ordered_mean_transposed_cuda(monkeypatch):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_MEAN", "1")
+    raw = np.random.default_rng(481).normal(size=(1, 1536, 225)).astype(np.float32)
+    baseline = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        x = torch.tensor(raw, device="cuda").permute(0, 2, 1)
+        expected = x.contiguous().mean(-1, keepdim=True)
+        actual = x.mean(-1, keepdim=True)
+        assert tuple(x.stride())[-2:] == (1, 225)
+        assert actual.is_cuda and actual.dtype == torch.float32
+        np.testing.assert_array_equal(actual.cpu().numpy(), expected.cpu().numpy())
+    assert jt.core.backend_fallback_count() == baseline

@@ -23,8 +23,11 @@ def test_single_matrix_transpose_linear_cuda():
 def test_materialized_batch_transpose_clamp_cuda():
     with jt.flag_scope(use_cuda=1), jt.no_grad():
         raw = np.arange(35, dtype='float32').reshape(1, 5, 7)
-        x = jt.array(raw).bfloat16().transpose((0, 2, 1))
+        # Match the compatibility layer's physical permute view. A native
+        # transpose may instead create a packed copy when synchronized.
+        x = jt.array(raw).bfloat16()._storage_permute(jt.NanoVector((0, 2, 1)))
         x.sync()
+        assert tuple(x._storage_strides())[-2:] == (1, 7)
         result = jt.clamp(x, 2, 23)
         np.testing.assert_array_equal(result.float32().numpy(), raw.transpose(0, 2, 1).clip(2, 23))
         assert tuple(result._storage_strides())[-2:] == (1, 7)
