@@ -133,3 +133,27 @@ def test_weight_gradient_captures_backend_and_keeps_mixed_derivatives(policy, mo
     for tensor, expected in ((dw, 64), (dx, 128), (dg, 128)):
         assert tensor.is_cuda and tensor.dtype == torch.bfloat16
         np.testing.assert_array_equal(tensor.detach().float().cpu().numpy(), expected)
+
+
+@pytest.mark.parametrize("classic", [True, False])
+def test_bias_linear_input_layout(policy, monkeypatch, classic):
+    route = importlib.import_module("jittor.backends.cuda.kernels.cublas.lt_linear_cuda")
+    original = route.lt_linear_biasless_cuda
+    calls = []
+
+    def observe(g, w):
+        calls.append(tuple(w.shape))
+        return original(g, w)
+
+    monkeypatch.setattr(route, "lt_linear_biasless_cuda", observe)
+    opts = dict(device="cuda", dtype=torch.bfloat16)
+    x = torch.ones((2, 32, 128), **opts).requires_grad_(True)
+    w = torch.ones((64, 128), **opts)
+    b = torch.ones((64,), **opts)
+    policy.preferred_blas_library("cublas" if classic else "default")
+    y = torch.nn.functional.linear(x, w, b)
+    policy.preferred_blas_library("default" if classic else "cublas")
+    y.backward(torch.ones_like(y))
+    assert calls == ([] if classic else [(128, 64)])
+    assert x.grad.is_cuda and x.grad.dtype == torch.bfloat16
+    np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.full((2, 32, 128), 64))

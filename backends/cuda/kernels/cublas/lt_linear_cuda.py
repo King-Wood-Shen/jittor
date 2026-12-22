@@ -887,7 +887,9 @@ class _FullReductionBf16Linear(jt.Function):
                     # The same strict product as the biasless Linear owns dX.
                     # Bias participates only in forward and its original sum;
                     # no zero-bias GEMM or alternate bias rule is added.
-                    dx = lt_linear_biasless_cuda(gemm_grad, weight.transpose(0, 1).contiguous())
+                    dx = None
+                    if not getattr(self, "classic_input_adjoint", False):
+                        dx = lt_linear_biasless_cuda(gemm_grad, weight.transpose(0, 1).contiguous())
                     if dx is None:
                         dx = ops.cublas_matmul(gemm_grad, weight.contiguous(), False, False, False)
                     dx = dx.reshape(x.shape)
@@ -904,6 +906,12 @@ class _FullReductionBf16Linear(jt.Function):
             finally:
                 core._reset_tensor_frontend_type(frontend_token)
         return dx, dw, db
+
+
+class _ClassicInputBiasLinear(_FullReductionBf16Linear):
+    """Keep the Lt bias epilogue and use the original weight layout for dX."""
+
+    classic_input_adjoint = True
 
 
 def _supports_full_reduction_bf16_biasless(x, weight, *, require_forward_scale=True):
@@ -1158,6 +1166,11 @@ def lt_linear_cuda(x, weight, bias):
     if _supports(x, weight, bias):
         return _lt_linear_forward(x, weight, bias)
     if _supports_full_reduction_bf16_backward(x, weight, bias):
+        # Capture the frontend preference here, before the backward restores
+        # the native frontend and a different BLAS policy may be active.
+        preference = getattr(type(x), "_frontend_blas_preference", None)
+        if preference is not None and preference() == "cublas":
+            return _ClassicInputBiasLinear.apply(x, weight, bias)
         return _FullReductionBf16Linear.apply(x, weight, bias)
     return None
 
