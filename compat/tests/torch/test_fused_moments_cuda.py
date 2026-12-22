@@ -59,3 +59,25 @@ def test_fused_second_moments():
                 np.testing.assert_array_equal(actual.detach().cpu().numpy(), expected)
                 states[key] = expected
     assert jt.core.backend_fallback_count() == baseline
+
+
+def test_fused_bias_correction_rounds_power_before_subtraction():
+    baseline = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        rng = np.random.default_rng(1074)
+        expected = np.zeros(4096, dtype="f")
+        p = torch.nn.Parameter(torch.zeros(4096, device="cuda", dtype=torch.float32))
+        opt = torch.optim.AdamW([p], lr=.00005, betas=(.9, .95), weight_decay=0,
+                                eps=1e-8, fused=True)
+        f = np.float32
+        for step in (1, 2):
+            p.grad = torch.tensor(rng.normal(size=4096).astype("f"), device="cuda")
+            opt.step()
+            m, v = (opt.state[p][k].detach().cpu().numpy().copy()
+                    for k in ("exp_avg", "exp_avg_sq"))
+            scale = f(.00005) / (f(1) - f(float(f(.9)) ** step))
+            corr = np.sqrt(f(1) - f(float(f(.95)) ** step))
+            expected -= m * scale / (np.sqrt(v) / corr + f(1e-8))
+            assert p.is_cuda
+            np.testing.assert_array_equal(p.detach().cpu().numpy(), expected)
+    assert jt.core.backend_fallback_count() == baseline
