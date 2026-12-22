@@ -209,6 +209,7 @@ _RMS_NORM_CUDA_SOURCE = _BF16_RMS_NORM_SOURCE + _RMS_NORM_SOURCE.replace(
 
 # The native module caches CUDA source by width and epsilon.
 _ORDERED_VISION = os.environ.get("JITTOR_TORCH_ORDERED_MEAN") == "1"
+_ORDERED_TEXT_2048 = os.environ.get("JITTOR_ORDERED_RMS_2048") == "1"
 
 
 def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
@@ -217,7 +218,9 @@ def _rms_norm_source(hidden_size, threads, warps, epsilon_value):
     Also what the native module call (`src/bindings/pyjt/py_module_call.cc`)
     builds the same operator from, so the two cannot drift apart.
     """
-    source = _RMS_NORM_CUDA_SOURCE if _ORDERED_VISION and hidden_size == 1280 else _RMS_NORM_SOURCE
+    ordered = (_ORDERED_VISION and hidden_size == 1280) or (
+        _ORDERED_TEXT_2048 and hidden_size == 2048)
+    source = _RMS_NORM_CUDA_SOURCE if ordered else _RMS_NORM_SOURCE
     return cached_source(source, {
         "epsilon": epsilon_value,
         "hidden_size": hidden_size,
