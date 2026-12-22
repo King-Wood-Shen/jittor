@@ -573,6 +573,9 @@ def adam_step(self, loss=None, retain_graph=False, closure=None, **kwargs):
 
 
 def adamw_step(self, loss=None, retain_graph=False, closure=None, **kwargs):
+    # Keep parameters, both moments and step counters intact on overflow.
+    if self.__dict__.get("_amp_skip_adamw_update", False):
+        return None
     return _adam_step(self, loss, retain_graph, closure, kwargs, True)
 
 

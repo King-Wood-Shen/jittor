@@ -126,7 +126,21 @@ class GradScaler(_NativeGradScaler):
         self._unscaled = True
         self._found_inf = state["found_inf"]
         self._found_inf_var = state["found_inf_var"]
-        result = super().step(optimizer, *args, **kwargs)
+        # Explicitly fused AdamW receives overflow inside step. Wrappers
+        # such as Accelerate observe the call to decide scheduler progress.
+        # A captured device step already has its own found-inf protocol.
+        if (self._found_inf and self._found_inf_var is None
+                and vars(type(optimizer)).get("_torch_adamw_step", False)
+                and optimizer.fused is True
+                and all(pg.get("fused", True) is True for pg in optimizer.param_groups)):
+            self._unscaled = False
+            optimizer._amp_skip_adamw_update = True
+            try:
+                result = optimizer.step(*args, **kwargs)
+            finally:
+                del optimizer._amp_skip_adamw_update
+        else:
+            result = super().step(optimizer, *args, **kwargs)
         state["stage"] = OptState.STEPPED
         return result
 
