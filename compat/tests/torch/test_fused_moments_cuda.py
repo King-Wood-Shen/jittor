@@ -33,3 +33,29 @@ def test_fused_moments(dtype):
                             (opt.state[p]["exp_avg_sq"], var)]:
             np.testing.assert_array_equal(host(actual), host(device(ref)))
     assert jt.core.backend_fallback_count() == baseline
+
+
+def test_fused_second_moments():
+    """Nonzero state distinguishes FMA order from separately rounded products."""
+    rng = np.random.default_rng(1065)
+    baseline = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        p = torch.nn.Parameter(torch.zeros(4096, device="cuda", dtype=torch.float32))
+        opt = torch.optim.AdamW([p], lr=.0001, betas=(.9, .95), fused=True)
+        states = {"exp_avg": np.zeros(4096, "f"), "exp_avg_sq": np.zeros(4096, "f")}
+        for step in range(2):
+            g = rng.normal(size=4096).astype("f") * .03
+            p.grad = torch.tensor(g, device="cuda")
+            opt.step()
+            for key, beta, sample in (("exp_avg", .9, g), ("exp_avg_sq", .95, g * g)):
+                old = states[key]
+                b = np.float32(beta)
+                term = (np.float32(1) - b) * sample
+                expected = (old.astype("d") * float(b) + term).astype("f")
+                if step:
+                    assert np.any(expected != old * b + term)
+                actual = opt.state[p][key]
+                assert actual.is_cuda and actual.dtype == torch.float32
+                np.testing.assert_array_equal(actual.detach().cpu().numpy(), expected)
+                states[key] = expected
+    assert jt.core.backend_fallback_count() == baseline
