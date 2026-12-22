@@ -17,6 +17,10 @@ def test_ordered_layer_norm_training(monkeypatch, rows, width):
         u = torch.tensor(x, device="cuda", requires_grad=True)
         gamma = torch.tensor(w, device="cuda", requires_grad=True)
         y = torch.nn.functional.layer_norm(u, (width,), gamma, None, 1e-5)
+        with torch.no_grad():
+            forward = torch.nn.functional.layer_norm(u, (width,), gamma, None, 1e-5)
+        assert not forward.requires_grad and forward.is_cuda and y.requires_grad
+        np.testing.assert_array_equal(forward.cpu().numpy(), y.detach().cpu().numpy())
         dx, dw = torch.autograd.grad(y, (u, gamma),
                                      grad_outputs=torch.tensor(dy, device="cuda"))
         centered = x.astype("float64") - x.mean(1, dtype="float64", keepdims=True)

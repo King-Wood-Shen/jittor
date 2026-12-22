@@ -2,6 +2,7 @@
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
 import functools
+import math
 import os
 
 import jittor as jt
@@ -23,6 +24,16 @@ def _supports_layer_norm_inference(
     hidden = int(normalized_shape[0])
     var_affine = isinstance(weight, jt.Var) and isinstance(bias, jt.Var)
     scalar_affine = not isinstance(weight, jt.Var) and not isinstance(bias, jt.Var)
+    # Checkpointed no-grad forwards must use the same reduction as replay.
+    if isinstance(weight, jt.Var) and isinstance(bias, float) and bias == 0.0:
+        return (os.getenv("JITTOR_TORCH_ORDERED_LAYER_NORM") == "1"
+                and input_dtype == _jittor_dtype_name(weight.dtype) == "float32"
+                and 128 <= hidden <= 4096 and hidden % 4 == 0
+                and x.shape[-1] == hidden and weight.numel() == hidden
+                and 0 < x.numel() <= 256 * hidden
+                and x._storage_is_contiguous() and weight._storage_is_contiguous()
+                and dispatch_context(x, weight).backend == "cuda"
+                and math.isfinite(float(eps)) and float(eps) > 0)
     if not var_affine:
         if not scalar_affine or os.environ.get("JITTOR_LAYERNORM_SCALAR_FAST", "1") == "0":
             return False
@@ -434,6 +445,19 @@ def _layer_norm_no_grad_cuda(
     hidden = int(normalized_shape[0])
     scalar_affine = not isinstance(weight, jt.Var) and not isinstance(bias, jt.Var)
     eps_value = float(eps)
+    if isinstance(weight, jt.Var) and not isinstance(bias, jt.Var):
+        y = jt.code(
+            x.shape, x.dtype, [x, weight], cuda_header=_BF16_WELFORD_HEADER,
+            cuda_src=_welford_prefix(hidden, "out0_type* y") + f"""
+                float inv = rsqrtf(variance + {eps_value!r}f);
+                for (int j = tid; j < {hidden}; j += 128)
+                    y[offset+j] = weight[j] * ((x[offset+j] - mean) * inv);
+            }}
+            long long rows = in0->num / {hidden};
+            jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, out0_p);
+            CHECK(0 == cudaGetLastError());
+            """)
+        return _stop_grad_outputs(y)
     if scalar_affine:
         scale_value = float(weight)
         offset_value = float(bias)
