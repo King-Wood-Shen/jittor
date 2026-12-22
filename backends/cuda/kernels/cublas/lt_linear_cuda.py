@@ -770,7 +770,7 @@ def lt_linear_cuda(x, weight, bias):
         weight = weight.cast(dtype)
     if _jittor_dtype_name(bias.dtype) != dtype:
         bias = bias.cast(dtype)
-    prefer_heuristic = (dtype == "bfloat16" and cin == cout == 1280
+    prefer_heuristic = (dtype == "bfloat16" and cin == cout and cin in (1280, 5120)
                         and os.environ.get("JITTOR_VISION_LT_HEURISTIC") == "1")
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
                    cuda_header=_HEADER,
