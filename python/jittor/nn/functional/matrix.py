@@ -362,6 +362,20 @@ def matmul_transpose(a, b, *, _op="matmul_transpose", _names=("a", "b")):
             "matmul_transpose: b must be 2-D once a is, but got "
             "a:%s%s and b:%s%s" % (a.dtype, list(a.shape), b.dtype, list(b.shape))
         )
+    # A physically transposed single matrix can be passed directly to
+    # cuBLAS. Flattening the logical view first packs it into row-major
+    # storage and can change the BF16 reduction selected by the library.
+    if (jt.flags.use_cuda and jt.flags.no_grad and a.ndim >= 2
+            and not a._storage_is_contiguous() and b._storage_is_contiguous()
+            and _jittor_dtype_name(a.dtype) == _jittor_dtype_name(b.dtype) == "bfloat16"
+            and all(size == 1 for size in a.shape[:-2])
+            and min(a.shape[-2:]) > 0):
+        base = _transpose_base_last2(a)
+        if base is not None and base._storage_is_contiguous():
+            rows, width = a.shape[-2:]
+            fast = _matmul_2d_cublas(base.reshape((width, rows)), b, 1, 1)
+            if fast is not None:
+                return fast.reshape(a.shape[:-1] + (b.shape[0],))
     # A batched `a` is flattened and the result un-flattened, but by falling
     # through rather than recursing into this function. A recursive branch for
     # exactly this case used to sit above the `b` rank check, and it undid the
