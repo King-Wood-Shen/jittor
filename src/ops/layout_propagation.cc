@@ -96,16 +96,19 @@ static bool permuted_source(Var* v, NanoVector& axes, VarPtr& source) {
     // Order the axes outermost-first by stride; the storage is dense in that
     // order when each stride is the product of the extents inside it. A
     // unit extent has no meaningful stride, so its position is ambiguous.
+    // A singleton batch axis can stay outermost in inference. Its stride
+    // does not constrain the physical order of the two matrix dimensions.
+    const bool single_matrix = no_grad && n == 3 && v->shape[0] == 1;
     vector<int> order(n);
     for (uint i=0; i<n; i++) {
-        if (v->shape[i] <= 1) return false;
+        if (v->shape[i] <= 1 && !(single_matrix && i == 0)) return false;
         order[i] = i;
     }
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+    std::stable_sort(order.begin() + (single_matrix ? 1 : 0), order.end(), [&](int a, int b) {
         return v->storage_stride(a) > v->storage_stride(b);
     });
     int64 expect = 1;
-    for (int k=(int)n-1; k>=0; k--) {
+    for (int k=(int)n-1; k>=(single_matrix ? 1 : 0); k--) {
         if (v->storage_stride(order[k]) != expect) return false;
         expect *= v->shape[order[k]];
     }

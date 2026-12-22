@@ -370,9 +370,11 @@ def matmul_transpose(a, b, *, _op="matmul_transpose", _names=("a", "b")):
             and _jittor_dtype_name(a.dtype) == _jittor_dtype_name(b.dtype) == "bfloat16"
             and all(size == 1 for size in a.shape[:-2])
             and min(a.shape[-2:]) > 0):
-        base = _transpose_base_last2(a)
-        if base is not None and base._storage_is_contiguous():
-            rows, width = a.shape[-2:]
+        rows, width = a.shape[-2:]
+        if tuple(a._storage_strides()[-2:]) == (1, rows):
+            axes = list(range(a.ndim))
+            axes[-2], axes[-1] = axes[-1], axes[-2]
+            base = a._storage_permute(tuple(axes))
             fast = _matmul_2d_cublas(base.reshape((width, rows)), b, 1, 1)
             if fast is not None:
                 return fast.reshape(a.shape[:-1] + (b.shape[0],))
