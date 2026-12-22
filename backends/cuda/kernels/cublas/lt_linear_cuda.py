@@ -86,6 +86,8 @@ _WORKSPACE = 8 << 20
 
 # Native BF16 bias inference keeps the first heuristic within its 1 MiB cap.
 _BF16_BIAS_WORKSPACE = 1 << 20
+# Read at import so the process-wide setting is stable across cached kernels.
+_FULL_BIAS_HEURISTIC = os.getenv("JITTOR_TORCH_FULL_BIAS_HEURISTIC") == "1"
 
 #: `dsize_` as `src/type/nano_string.h` defines it: 2**code is the byte width.
 _DSIZE = {"float16": 1, "bfloat16": 1, "float32": 2, "float64": 3}
@@ -340,6 +342,11 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
     forward_reduction = ("(reduction_policy == jittor::BF16_FULL_REDUCTION ? "
                          "jittor::BF16_NO_SPLIT_K : reduction_policy)"
                          if dtype == "bfloat16" else "reduction_policy")
+    # Keep the first Lt heuristic and its FP32 split-K reduction for biased
+    # BF16 forward calls only. Policy 2 still explicitly prohibits split-K.
+    full_bias = _FULL_BIAS_HEURISTIC and has_bias and dtype == "bfloat16"
+    if full_bias:
+        forward_reduction = "reduction_policy"
     epilogue = "CUBLASLT_EPILOGUE_BIAS" if has_bias else "CUBLASLT_EPILOGUE_DEFAULT"
     bias_pointer = """    void* biasp = (void*)in2_p;
     cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &biasp, sizeof(biasp));""" if has_bias else ""
@@ -412,7 +419,8 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
     }}
 
     const bool native_bias = {"true" if dtype == "bfloat16" and has_bias else "false"}
-        && reduction_policy == jittor::BF16_ALLOW_REDUCED;
+        && (reduction_policy == jittor::BF16_ALLOW_REDUCED
+            || ({"true" if full_bias else "false"} && reduction_policy == jittor::BF16_FULL_REDUCTION));
     static JtLtChoice choices[9];
     static uint32_t previous_alignments[9][4] = {{}};
     uint32_t alignments[4] = {{}};
