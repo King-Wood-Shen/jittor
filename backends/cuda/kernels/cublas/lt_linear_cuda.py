@@ -298,7 +298,10 @@ def _supports(x, weight, bias, *args, **kwargs):
 
 
 @functools.lru_cache(maxsize=256)
-def _source(rows, cin, cout, dtype):
+def _source(rows, cin, cout, dtype, prefer_heuristic=False):
+    # BF16 accumulation order depends on the algorithm. For the opt-in
+    # vision projection, use the first cuBLASLt recommendation directly.
+    count = 1 if prefer_heuristic else _CANDIDATES
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
@@ -365,10 +368,10 @@ def _source(rows, cin, cout, dtype):
         cublasLtMatmulPreferenceCreate(&pref);
         cublasLtMatmulPreferenceSetAttribute(
             pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsize, sizeof(wsize));
-        cublasLtMatmulHeuristicResult_t cand[{_CANDIDATES}];
+        cublasLtMatmulHeuristicResult_t cand[{count}];
         int found = 0;
         cublasLtMatmulAlgoGetHeuristic(lt, op, la, lb, lc, lc, pref,
-                                       {_CANDIDATES}, cand, &found);
+                                       {count}, cand, &found);
         // A wall-clock winner changes with process timing. For the same
         // shape/weights, split-K 28 and 32 rounded logits differently. Keep
         // the cuBLASLt capability probe, then select by algorithm config.
@@ -767,8 +770,11 @@ def lt_linear_cuda(x, weight, bias):
         weight = weight.cast(dtype)
     if _jittor_dtype_name(bias.dtype) != dtype:
         bias = bias.cast(dtype)
+    prefer_heuristic = (dtype == "bfloat16" and cin == cout == 1280
+                        and os.environ.get("JITTOR_VISION_LT_HEURISTIC") == "1")
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
-                   cuda_header=_HEADER, cuda_src=_source(rows, cin, cout, dtype))
+                   cuda_header=_HEADER,
+                   cuda_src=_source(rows, cin, cout, dtype, prefer_heuristic))
 
 
 __all__ = ["lt_linear_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
