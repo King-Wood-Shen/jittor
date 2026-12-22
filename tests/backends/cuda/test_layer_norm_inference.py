@@ -105,7 +105,7 @@ class TestLayerNormInference(unittest.TestCase):
                     np.testing.assert_array_equal(x.float64().numpy(), xr)
 
     def test_bfloat16_affine_extremes_preserve_double_fallback(self):
-        for (hidden, eps) in ((1024, 1e-06), (4096, 1e-05)):
+        for (hidden, eps) in ((1024, 1e-06), (4096, 1e-05), (4608, 1e-05)):
             values = self.rs.randn(3, hidden).astype('float32')
             values[0] *= 1e+37
             values[1].fill(1e+38)
