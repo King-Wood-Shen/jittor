@@ -1,6 +1,7 @@
 """FlashAttention official build implementation."""
 from __future__ import annotations
 from jittor._core.dtypes import dtype_name as _jittor_dtype_name
+import os
 import pathlib
 from types import ModuleType
 from typing import List, Optional, Tuple
@@ -29,6 +30,8 @@ def _official_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|native_forward_backward_dropout=1"
+    # Numerical compile policy belongs in both the ELF path and import identity.
+    digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn", digest)
 
@@ -50,6 +53,8 @@ def _official_packed_build_dir(root: pathlib.Path) -> str:
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
     digest_key += "|direct_packed_forward=6"
+    # Numerical compile policy belongs in both the ELF path and import identity.
+    digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
     return _facade._default_build_root("flashattn_jittor", "official_flash_attn_packed", digest)
 
@@ -192,11 +197,17 @@ def _official_compiled_specs(root: pathlib.Path) -> set:
 
 
 def _official_flags() -> Tuple[List[str], List[str]]:
+    # Match the native Torch Flash softmax rounding branch. Fusing score *
+    # scale - max changes BF16 outputs and VJPs around cancellation.
+    # Keep NVCC default elementary-function/FTZ semantics too: fast-math
+    # changed a real decode split-KV BF16 rounding result and propagated to
+    # model logits even with precise division enabled.
     common = [
         "-O3",
         "-std=c++17",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
+        "-DUNFUSE_FMA",
     ]
     cuda = [
         "-O3",
@@ -207,10 +218,18 @@ def _official_flags() -> Tuple[List[str], List[str]]:
         "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
         "--expt-relaxed-constexpr",
         "--expt-extended-lambda",
-        "--use_fast_math",
+        "--prec-div=true",
         "-DFLASHATTENTION_DISABLE_ALIBI",
         "-DFLASHATTENTION_DISABLE_SOFTCAP",
+        "-DUNFUSE_FMA",
     ]
+    # Opt in only for standalone FlashAttention builds matching upstream
+    # wheel math. Both extension cache keys include these compiler flags.
+    if os.environ.get("JITTOR_FLASH_ATTN_UPSTREAM_MATH") == "1":
+        common.remove("-DUNFUSE_FMA")
+        cuda.remove("-DUNFUSE_FMA")
+        cuda.remove("--prec-div=true")
+        cuda.append("--use_fast_math")
     return common, cuda
 
 
