@@ -108,17 +108,20 @@ __device__ __forceinline__ void adamw_element(const AdamwStep& s, float grad, fl
                                               float& m, float& v) {
     const float param = @if(SUBTRACT_DECAY, 1, 0)
         ? __fmaf_rn(-s.decay, p, p) : float(T(p * s.decay));
-    const float moment = s.beta1 * m + (1.f - s.beta1) * grad;
     // The explicit fused path squares before applying the coefficient.
     // Use the unrounded moments for the update even with BF16 storage.
     if (@if(SUBTRACT_DECAY, 1, 0)) {
         const float square = __fmul_rn(grad, grad);
-        const float variance = s.beta2 * v + (1.f - s.beta2) * square;
+        // Round the incoming term first, then accumulate the old moment
+        // with a single rounding even when compiler contraction is disabled.
+        const float moment = __fmaf_rn(s.beta1, m, __fmul_rn(1.f - s.beta1, grad));
+        const float variance = __fmaf_rn(s.beta2, v, __fmul_rn(1.f - s.beta2, square));
         p = param - moment * s.step_size / (sqrtf(variance) / s.correction + s.eps);
         m = float(T(moment));
         v = float(T(variance));
         return;
     }
+    const float moment = s.beta1 * m + (1.f - s.beta1) * grad;
     const float variance = s.beta2 * v + (1.f - s.beta2) * grad * grad;
     m = float(T(moment));
     v = float(T(variance));
