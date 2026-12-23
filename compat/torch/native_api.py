@@ -94,6 +94,19 @@ class NativeOperation:
         with tensor_frontend(context.state["Var"], device=device, like=like):
             if isinstance(implementation, type) and issubclass(implementation, context.native_backend.Function):
                 implementation = implementation()
+            if self._operation_key in ("maximum", "minimum") and len(args) == 2 and not kwargs:
+                # Use Torch rank-based scalar promotion even for a bound
+                # that was constructed on the host and moved to CUDA.
+                left, right = args
+                var = context.state["Var"]
+                if (isinstance(left, var) and isinstance(right, var)
+                        and left.is_cuda and right.is_cuda
+                        and (left.ndim == 0) != (right.ndim == 0)):
+                    scalar, tensor = (left, right) if left.ndim == 0 else (right, left)
+                    dtype = _dtype_name(tensor.dtype)
+                    if dtype in ("float16", "bfloat16") and _dtype_name(scalar.dtype) == "float32":
+                        scalar = scalar.cast(dtype)
+                        args = (scalar, tensor) if left.ndim == 0 else (tensor, scalar)
             if self._operation_key in ("mul", "multiply") and len(args) == 2 and not kwargs:
                 left, right = args
                 if (isinstance(left, context.state["Var"]) and type(right) is float
