@@ -71,3 +71,29 @@ def mean_last_axis(x):
                     cuda_header=_KERNELS,
                     cuda_src=f"ordered_row_sum_f32<<<{rows},32>>>(in0_p,out0_p,{width});")
     return total * (1.0 / width)
+
+
+def mean_transposed_rows(packed):
+    """Reduce packed rows using the source matrix's strided reduction order."""
+    batch, length, width = packed.shape
+    return jt.code([batch, length, 1], "float32", [packed], cuda_src=r"""
+__global__ void strided_mean(const float* x, float* y, int length, int width) {
+    int lane = threadIdx.x % 16;
+    int row = blockIdx.x * 8 + threadIdx.x / 16;
+    float v[4] = {};
+    if (row < length) {
+        for (int col = lane; col < width; col += 64) {
+            #pragma unroll
+            for (int j = 0; j < 4; ++j)
+                v[j] = __fadd_rn(v[j], x[row * width + col + j * 16]);
+        }
+    }
+    float s = __fadd_rn(__fadd_rn(__fadd_rn(v[0], v[1]), v[2]), v[3]);
+    for (int step = 8; step > 0; step >>= 1)
+        s += __shfl_down_sync(0xffffffff, s, step, 16);
+    if (lane == 0 && row < length) y[row] = s * __fdiv_rn(1.f, float(width));
+}
+int length = in0->shape[1];
+strided_mean<<<(length + 7) / 8, 128>>>(in0_p, out0_p, length, in0->shape[2]);
+CHECK(0 == cudaGetLastError());
+""")

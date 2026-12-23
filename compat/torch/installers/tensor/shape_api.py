@@ -301,6 +301,9 @@ def _plain_reduce(name, self, *a, **k):
                         or tuple(self._storage_strides()[-2:]) != (1, length)):
                     return orig(self, *a, **k)
                 rows = self.contiguous()
+                if getenv("JITTOR_TORCH_STRIDED_MEAN") == "1":
+                    from jittor.backends.cuda.kernels.math.ordered_rows import mean_transposed_rows
+                    return mean_transposed_rows(rows)
             result = mean_last_axis(rows)
             if result is not None:
                 return result

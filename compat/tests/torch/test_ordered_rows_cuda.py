@@ -70,3 +70,24 @@ def test_ordered_mean_transposed_cuda(monkeypatch):
         assert actual.is_cuda and actual.dtype == torch.float32
         np.testing.assert_array_equal(actual.cpu().numpy(), expected.cpu().numpy())
     assert jt.core.backend_fallback_count() == baseline
+
+
+@pytest.mark.parametrize("width,length", [(128, 7), (1536, 225), (2048, 17)])
+def test_strided_mean_order_cuda(monkeypatch, width, length):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_MEAN", "1")
+    monkeypatch.setenv("JITTOR_TORCH_STRIDED_MEAN", "1")
+    raw = np.random.default_rng(938).normal(size=(1, width, length)).astype("f")
+    partial = np.zeros((4, 16, length), dtype="f")
+    for tile in raw.reshape(-1, 4, 16, length):
+        partial += tile
+    sums = partial[0] + partial[1] + partial[2] + partial[3]
+    for half in (8, 4, 2, 1):
+        sums = sums[:half] + sums[half:]
+    expected = sums.reshape(1, length, 1) * np.float32(1 / width)
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        x = torch.tensor(raw, device="cuda").permute(0, 2, 1)
+        y = x.mean(dim=-1, keepdim=True)
+        assert y.is_cuda and tuple(x.stride())[-2:] == (1, length)
+        np.testing.assert_array_equal(y.cpu().numpy(), expected)
+    assert jt.core.backend_fallback_count() == before
