@@ -305,10 +305,10 @@ PyObject* linear_without_bias(PyObject* module, PyObject* dict, PyObject* x) {
     bool strict_bf16_amp = amp_reg == amp_prefer_bfloat16
         && (a->dtype() == ns_bfloat16 || a->dtype() == ns_float32)
         && (w->dtype() == ns_bfloat16 || w->dtype() == ns_float32);
-    bool existing_native_bf16_dx = amp_reg == 0 && !no_grad
+    bool existing_native_bf16_dx = amp_reg == 0 && !runtime_flag_no_grad()
         && a->dtype() == ns_bfloat16
         && GET_RAW_PTR(VarHolder, x)->get_requires_grad();
-    bool strict_bf16_dw = !no_grad
+    bool strict_bf16_dw = !runtime_flag_no_grad()
         && GET_RAW_PTR(VarHolder, weight)->get_requires_grad()
         && (strict_bf16_amp || (amp_reg == 0
             && a->dtype() == ns_bfloat16 && w->dtype() == ns_bfloat16));
