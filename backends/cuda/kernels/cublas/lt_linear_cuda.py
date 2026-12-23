@@ -306,7 +306,7 @@ def _source(rows, cin, cout, dtype, prefer_heuristic=False):
     # At 8 MiB the selected split-K changes BF16 reduction order.
     narrow_workspace = (rows, cin, cout) in (
         (2640, 3420, 1280), (9020, 1280, 1280),
-        (2255, 5120, 5120), (660, 5120, 5120))
+        (2255, 5120, 5120), (660, 5120, 5120), (660, 5120, 2048))
     workspace_limit = (1 << 20) if prefer_heuristic and narrow_workspace else _WORKSPACE
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
