@@ -302,9 +302,11 @@ def _source(rows, cin, cout, dtype, prefer_heuristic=False):
     # BF16 accumulation order depends on the algorithm. For the opt-in
     # vision projection, use the first cuBLASLt recommendation directly.
     count = 1 if prefer_heuristic else _CANDIDATES
-    # For the short VL down projection the 1 MiB heuristic uses split-K 3,
-    # matching the reference BF16 reduction. The 8 MiB choice uses split-K 2.
-    workspace_limit = (1 << 20) if prefer_heuristic and (cin, cout) == (3420, 1280) else _WORKSPACE
+    # A 1 MiB heuristic budget matches the reference on these vision GEMMs.
+    # At 8 MiB the selected split-K changes BF16 reduction order.
+    narrow_workspace = (rows, cin, cout) in (
+        (2640, 3420, 1280), (9020, 1280, 1280), (2255, 5120, 5120))
+    workspace_limit = (1 << 20) if prefer_heuristic and narrow_workspace else _WORKSPACE
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
