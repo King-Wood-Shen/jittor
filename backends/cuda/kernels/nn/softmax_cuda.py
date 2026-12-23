@@ -325,7 +325,7 @@ if (bnum) {{
             x = self.save_vars
             # Match the short CUDA forward's warp reduction. The math
             # attention kernel also rounds grad * probability before summing.
-            if (not log and 32 <= length <= 1024
+            if (not log and _ordered_grad_width(length)
                     and dtype_name(x.dtype) == dtype_name(grad_x.dtype) == "float32"
                     and dispatch_context(x).backend == "cuda"):
                 from os import getenv
@@ -470,11 +470,49 @@ def softmax_v1(a, log=False, zero_all_neg_inf=False):
     return _softmax_v1(a, log=log, zero_all_neg_inf=zero_all_neg_inf)
 
 
+def _ordered_grad_width(width):
+    return 32 <= width <= 1024 or (1024 < width <= 2048 and width % 4 == 0)
+
+
 class _MathSoftmaxBackward(jt.Function):
     """Compute a rounded probability product followed by one fused subtraction."""
 
     def execute(self, p, g):
         self.saved = p, g
+        if p.shape[-1] > 1024:
+            # One CTA per row. Each lane accumulates consecutive groups of
+            # four products before the warp and inter-warp reductions.
+            return jt.code(p.shape, p.dtype, [p, g], cuda_src=r"""
+__global__ void block_softmax_grad(const float* p, const float* g, float* dx, int width) {
+    __shared__ float partial[8];
+    int lane = threadIdx.x % 32;
+    int warp = threadIdx.x / 32;
+    int64_t base = int64_t(blockIdx.x) * width;
+    float sum = 0.0f;
+    for (int j = threadIdx.x * 4; j < width; j += 1024) {
+        #pragma unroll
+        for (int i = 0; i < 4; ++i)
+            sum = __fadd_rn(sum, __fmul_rn(p[base+j+i], g[base+j+i]));
+    }
+    for (int step = 16; step; step >>= 1)
+        sum += __shfl_xor_sync(0xffffffff, sum, step);
+    if (!lane) partial[warp] = sum;
+    __syncthreads();
+    sum = partial[lane % 8];
+    for (int step = 4; step; step >>= 1)
+        sum += __shfl_xor_sync(0xffffffff, sum, step);
+    for (int j = threadIdx.x; j < width; j += 256) {
+        float value = p[base+j];
+        dx[base+j] = __fmaf_rn(-value, sum, __fmul_rn(value, g[base+j]));
+    }
+}
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    block_softmax_grad<<<rows, 256>>>(in0_p, in1_p, out0_p, width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
         return jt.code(p.shape, p.dtype, [p, g], cuda_src=r"""
 __global__ void math_softmax_grad(const float* p, const float* g, float* dx,
                                   int64_t rows, int width) {
@@ -509,6 +547,6 @@ if (rows) {
 
 @optional_kernel("nn.math_softmax_backward", "cuda", dtypes=("float32",))
 def _math_softmax_backward(p, g):
-    if p.shape != g.shape or not p.ndim or not 32 <= p.shape[-1] <= 1024:
+    if p.shape != g.shape or not p.ndim or not _ordered_grad_width(p.shape[-1]):
         return None
     return _MathSoftmaxBackward.apply(p, g)
