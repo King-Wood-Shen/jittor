@@ -300,7 +300,7 @@ def _supports(x, weight, bias, *args, **kwargs):
 def _vl_prefill_qkv(rows, cin, cout):
     # Measured BF16 Q/K/V prefill shapes where the ranked Lt algorithm
     # changes the reduction order relative to the 1 MiB recommendation.
-    return rows in (2324, 2346) and cin == 2048 and cout in (2048, 256)
+    return rows in (750, 2324, 2346) and cin == 2048 and cout in (2048, 256)
 
 
 @functools.lru_cache(maxsize=256)
