@@ -770,6 +770,24 @@ def lt_linear_cuda(x, weight, bias):
         weight = weight.cast(dtype)
     if _jittor_dtype_name(bias.dtype) != dtype:
         bias = bias.cast(dtype)
+    if (rows == 1 and dtype == "bfloat16" and (cin, cout) == (2048, 256)
+            and os.environ.get("JITTOR_VL_DECODE_GEMV") == "1"):
+        # The single-token KV path accumulates the bias in FP32 before
+        # rounding once. A BF16 GEMM followed by bias addition rounds twice.
+        value = jt.code(shape[:-1] + [cout], "float32",
+                        [x.float32(), weight.float32(), bias.float32()],
+                        cuda_header=_HEADER + "\n#include <stdexcept>\n",
+                        cuda_src=r"""
+        const float one = 1.f;
+        auto handle = jt_blas_handle();
+        if (!handle || cublasSetStream(handle, cudaStreamPerThread) != CUBLAS_STATUS_SUCCESS ||
+            cudaMemcpyAsync(out0_p, in2_p, 256 * sizeof(float), cudaMemcpyDeviceToDevice,
+                            cudaStreamPerThread) != cudaSuccess ||
+            cublasSgemv(handle, CUBLAS_OP_T, 2048, 256, &one, in1_p, 2048,
+                        in0_p, 1, &one, out0_p, 1) != CUBLAS_STATUS_SUCCESS)
+            throw std::runtime_error("VL decode FP32 bias GEMV failed");
+        """)
+        return value.cast(dtype)
     prefer_heuristic = (dtype == "bfloat16"
                         and (cin, cout) in ((1280, 1280), (5120, 5120), (5120, 2048))
                         and os.environ.get("JITTOR_VISION_LT_HEURISTIC") == "1")
