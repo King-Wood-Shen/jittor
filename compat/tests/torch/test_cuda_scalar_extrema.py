@@ -28,3 +28,22 @@ def test_scalar_floor_before_sqrt():
     value = torch.sqrt(torch.maximum(x, floor))
     assert value.dtype == torch.bfloat16
     assert torch.equal(value, torch.tensor([1e-5, 2., 3.], device=x.device, dtype=x.dtype).sqrt())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_bfloat16_rms_ratio_rounds_denominator_before_division():
+    # sqrt(8.5) rounds to 2.921875 in BF16. Delaying that cut gives
+    # 0.34375 instead of 0.341796875 for the first component.
+    x = torch.tensor([[[1., 4.] * 1024]], dtype=torch.bfloat16, device="cuda")
+    target = torch.mean(torch.ones_like(x)**2, dim=-1, keepdim=True) ** 0.5
+    squared = x**2
+    mean = torch.mean(squared, dim=-1, keepdim=True)
+    floor = torch.tensor(1e-5, dtype=torch.float32).to(target.device)
+    bounded = torch.maximum(mean, floor)
+    denom = torch.sqrt(bounded)
+    result = x * target / denom
+    for value in (target, squared, mean, bounded, denom, result):
+        assert value.dtype == torch.bfloat16 and value.is_cuda
+    expected = torch.tensor([[[0.341796875, 1.3671875] * 1024]], dtype=x.dtype, device=x.device)
+    assert torch.equal(result, expected)
+    assert denom.item() == 2.921875
