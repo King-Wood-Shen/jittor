@@ -52,7 +52,7 @@ def _official_packed_build_dir(root: pathlib.Path) -> str:
         _facade.swallowed("shim/backends/flash_attention.py _official_packed_build_dir: head = subprocess.check_output(", exc)
     digest_key += "|head_dims=" + ",".join(_facade._official_head_dims(root))
     digest_key += "|dtypes=" + ",".join(_facade._official_dtypes())
-    digest_key += "|direct_packed_forward=6"
+    digest_key += "|direct_packed_forward=7"
     # Numerical compile policy belongs in both the ELF path and import identity.
     digest_key += "|compile_flags=" + repr(tuple(tuple(x) for x in _facade._official_flags()))
     digest = _facade.hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:16]
