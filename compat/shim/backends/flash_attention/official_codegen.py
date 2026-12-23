@@ -95,6 +95,10 @@ void data_ptrs(std::initializer_list<jtorch::Tensor> tensors, void** out);
 }} // namespace jtorch::detail
 
 namespace FLASH_NAMESPACE {
+std::tuple<at::Tensor, at::Tensor> set_params_splitkv(
+    Flash_fwd_params&, int, int, int, int, int, int, float, int, int, c10::TensorOptions);
+void run_mha_fwd(Flash_fwd_params&, cudaStream_t, bool);
+
 
 static at::Tensor jt_readonly_tensor(py::handle obj, const char *name) {
     TORCH_CHECK(!obj.is_none(), name, " must be a Jittor Var");
@@ -197,7 +201,7 @@ static void jt_fill_params(
     if (window_size_left >= seqlen_k) { window_size_left = -1; }
     if (window_size_right >= seqlen_k) { window_size_right = -1; }
     if (is_causal) { window_size_right = 0; }
-    // Match flash_api.cpp before expanding an unbounded causal window.
+    // Preserve causal specialization before normalizing the unbounded window.
     params.is_causal = window_size_left < 0 && window_size_right == 0;
     if (window_size_left < 0 && window_size_right >= 0) { window_size_left = seqlen_k; }
     if (window_size_left >= 0 && window_size_right < 0) { window_size_right = seqlen_k; }
@@ -212,7 +216,8 @@ static void jt_fill_params(
 static void jt_finish_and_run(Flash_fwd_params &params, void *rng_state_ptr) {
     params.rng_state = reinterpret_cast<uint64_t *>(rng_state_ptr);
     auto stream = at::cuda::getCurrentCUDAStream().stream();
-    jt_run_mha_fwd(params, stream);
+    if (params.num_splits > 1) run_mha_fwd(params, stream, false);
+    else jt_run_mha_fwd(params, stream);
 }
 
 at::Tensor
@@ -268,6 +273,17 @@ jt_fwd(py::handle q_obj,
                    q.stride(2), k.stride(2), v.stride(2),
                    out, ptrs[3], nullptr, nullptr, softmax_lse, ptrs[4], softmax_scale,
                    is_causal, window_size_left, window_size_right, false);
+    // Dense full-context decoding must retain the official split-KV
+    // allocator, heuristic and combine kernel. Keep the accumulators alive
+    // through the launch; no GQA head reshaping or attention math is added.
+    at::Tensor lse_accum, out_accum;
+    if (seqlen_q == 1 && seqlen_k > 0 && !is_causal && window_size_left < 0 && window_size_right < 0
+            && q.dtype() == torch::kBFloat16 && head_size == 128 && num_heads == 16
+            && (num_heads_k == 2 || num_heads_k == 16)) {
+        std::tie(lse_accum, out_accum) = set_params_splitkv(
+            params, batch_size, num_heads, head_size, seqlen_k, seqlen_q,
+            params.d_rounded, 0.f, 0, get_num_sm(q.get_device()), opts);
+    }
     jt_finish_and_run(params, ptrs[5]);
     return out;
 }
