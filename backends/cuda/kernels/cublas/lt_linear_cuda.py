@@ -297,14 +297,20 @@ def _supports(x, weight, bias, *args, **kwargs):
     return rows * int(weight.shape[0]) * int(weight.shape[1]) >= (1 << 18)
 
 
+def _vl_prefill_qkv(rows, cin, cout):
+    # Measured BF16 Q/K/V prefill shapes where the ranked Lt algorithm
+    # changes the reduction order relative to the 1 MiB recommendation.
+    return rows in (2324, 2346) and cin == 2048 and cout in (2048, 256)
+
+
 @functools.lru_cache(maxsize=256)
 def _source(rows, cin, cout, dtype, prefer_heuristic=False):
     # BF16 accumulation order depends on the algorithm. For the opt-in
-    # vision projection, use the first cuBLASLt recommendation directly.
+    # VL projection, use the first cuBLASLt recommendation directly.
     count = 1 if prefer_heuristic else _CANDIDATES
-    # A 1 MiB heuristic budget matches the reference on these vision GEMMs.
+    # A 1 MiB heuristic budget matches the reference on these VL GEMMs.
     # At 8 MiB the selected split-K changes BF16 reduction order.
-    narrow_workspace = (rows, cin, cout) in (
+    narrow_workspace = _vl_prefill_qkv(rows, cin, cout) or (rows, cin, cout) in (
         (2640, 3420, 1280), (9020, 1280, 1280),
         (2255, 5120, 5120), (660, 5120, 5120), (660, 5120, 2048))
     workspace_limit = (1 << 20) if prefer_heuristic and narrow_workspace else _WORKSPACE
@@ -796,7 +802,8 @@ def lt_linear_cuda(x, weight, bias):
         return value.cast(dtype)
     prefer_heuristic = (dtype == "bfloat16"
                         and ((cin, cout) in ((1280, 1280), (5120, 5120), (5120, 2048))
-                             or (rows, cin, cout) == (2640, 3420, 1280))
+                             or (rows, cin, cout) == (2640, 3420, 1280)
+                             or _vl_prefill_qkv(rows, cin, cout))
                         and os.environ.get("JITTOR_VISION_LT_HEURISTIC") == "1")
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
                    cuda_header=_HEADER,
