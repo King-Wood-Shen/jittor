@@ -233,7 +233,9 @@ Verdict evaluate(const NativeRule& rule, PyObject* args, PyObject* kwargs) {
         if (!PyTuple_Check(shape)) return unknown;
         Var* x = GET_RAW_PTR(VarHolder, PyTuple_GET_ITEM(args, 0))->var;
         bool affine = is_var(weight) && is_var(bias);
-        if (!affine) return is_var(weight) || is_var(bias) ? declines : unknown;
+        // Scale-only normalization can opt into ordered CUDA statistics.
+        // Let the Python predicate check the environment and tensor layout.
+        if (!affine) return is_var(bias) ? declines : unknown;
         Var* w = GET_RAW_PTR(VarHolder, weight)->var;
         Var* b = GET_RAW_PTR(VarHolder, bias)->var;
         // Grad mode is the Python side's to judge.

@@ -18,6 +18,15 @@ def test_ordered_layer_norm_training(monkeypatch, rows, width):
         gamma = torch.tensor(w, device="cuda", requires_grad=True)
         y = torch.nn.functional.layer_norm(u, (width,), gamma, None, 1e-5)
         with torch.no_grad():
+            from jittor._runtime.dispatch import select_kernel
+            from jittor.backends.cuda.kernels.nn import layer_norm_cuda
+            args = (u, (width,), gamma, 0.0, 1e-5)
+            assert layer_norm_cuda._supports_layer_norm_inference(*args)
+            assert select_kernel("nn.layer_norm.inference", *args) is (
+                layer_norm_cuda._layer_norm_no_grad_cuda.__wrapped__)
+            with monkeypatch.context() as disabled:
+                disabled.setenv("JITTOR_TORCH_ORDERED_LAYER_NORM", "0")
+                assert select_kernel("nn.layer_norm.inference", *args) is None
             forward = torch.nn.functional.layer_norm(u, (width,), gamma, None, 1e-5)
         assert not forward.requires_grad and forward.is_cuda and y.requires_grad
         np.testing.assert_array_equal(forward.cpu().numpy(), y.detach().cpu().numpy())
