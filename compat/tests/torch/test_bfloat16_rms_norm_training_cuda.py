@@ -207,7 +207,8 @@ def test_square_direct_nonzero_mixed_hvp():
 
 
 @pytest.mark.parametrize("width", [128, 2048])
-def test_ordered_half_frozen_rms(monkeypatch, width):
+@pytest.mark.parametrize("amp", [False, True])
+def test_ordered_half_frozen_rms(monkeypatch, width, amp):
     backend = _backend()
     rng = np.random.default_rng(1448)
     a = rng.normal(size=(17, width)).astype(np.float16)
@@ -219,11 +220,16 @@ def test_ordered_half_frozen_rms(monkeypatch, width):
         monkeypatch.delenv("JITTOR_TORCH_ORDERED_FP16_RMS", raising=False)
         assert not backend._supports_float16_rms_training(x, w)
         monkeypatch.setenv("JITTOR_TORCH_ORDERED_FP16_RMS", "1")
-        assert backend._supports_float16_rms_training(x, w)
+        with jt.flag_scope(amp_reg=jt.amp_flags.prefer_bfloat16):
+            assert not backend._supports_float16_rms_training(x, w)
         assert not backend._supports_float16_rms_training(x, _tensor(g, torch.float16, True))
         from jittor._runtime.dispatch import try_dispatch
-        with tensor_frontend(type(x), like=x, default_placement=False):
-            y = try_dispatch("nn.rms_norm.training", x, w, 1e-5)
+        with torch.autocast("cuda", dtype=torch.float16) if amp else nullcontext():
+            assert int(jt.flags.amp_reg) == (int(jt.amp_flags.prefer16) if amp else 0)
+            assert backend._supports_float16_rms_training(x, w)
+            with tensor_frontend(type(x), like=x, default_placement=False):
+                y = try_dispatch("nn.rms_norm.training", x, w, 1e-5)
+            assert int(jt.flags.amp_reg) == (int(jt.amp_flags.prefer16) if amp else 0)
         assert y is not None
         y.backward(_tensor(v, torch.float16))
         actual = _host(y, torch.float16)

@@ -479,11 +479,11 @@ class _Bfloat16RmsSquare(jt.Function):
 
 def _supports_ordered_rms_training(x, gamma, epsilon, dtype, width_limit):
     from jittor._core.dtypes import dtype_name
+    preferred = jt.amp_flags.prefer16 if dtype == "float16" else jt.amp_flags.prefer_bfloat16
     if not (isinstance(x, jt.Var) and isinstance(gamma, jt.Var)
             and bool(getattr(jt.compiler, "is_cuda", False))
             and jt.flags.use_cuda and not jt.flags.no_grad
-            and (not jt.flags.amp_reg or (dtype == "bfloat16" and
-                 int(jt.flags.amp_reg) == int(jt.amp_flags.prefer_bfloat16)))
+            and int(jt.flags.amp_reg) in (0, int(preferred))
             and dtype_name(x.dtype) == dtype_name(gamma.dtype) == dtype
             and bool(x.requires_grad) and not bool(gamma.requires_grad)
             and x._storage_is_contiguous() and gamma._storage_is_contiguous()):
