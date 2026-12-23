@@ -243,6 +243,18 @@ def _torch_var_sum(self, *a, **k):
         raise IndexError(
             "Dimension out of range (expected to be in range of [-1, 0], "
             "but got %d)" % int(dims[0]))
+    # Keep independent feature columns coalesced for short, wide sequences.
+    if (not a and out is None and self.ndim == 3 and jt.flags.use_cuda
+            and _jittor_dtype_name(self.dtype) == "float32"
+            and k in ({"dim": 1}, {"dim": -2}, {"dims": (1,)}, {"dims": (-2,)},
+                      {"dims": (1,), "keepdims": False}, {"dims": (-2,), "keepdims": False})
+            and self.shape[0] > 0 and 1 <= self.shape[1] <= 64 and self.shape[2] >= 128
+            and self._storage_is_contiguous()):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_SEQUENCE_SUM") == "1":
+            from jittor.backends.cuda.kernels.math.sequence_sum import SequenceSum
+            with jt.flag_scope(amp_reg=0):
+                return SequenceSum.apply(self)
     result = _orig_var_sum(self, *a, **k)
     if out is not None:
         out.assign(result)
