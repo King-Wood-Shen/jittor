@@ -204,3 +204,33 @@ def test_square_direct_nonzero_mixed_hvp():
     np.testing.assert_allclose(_host(y,torch.float32),af*af,rtol=1.3e-6,atol=1e-5)
     for actual,gold in [(first,2*gf*af),(hx,2*gf*vf),(hg,2*af*vf)]:
         _nonzero_close(_host(actual,torch.float32),gold,1.3e-6,1e-5)
+
+
+@pytest.mark.parametrize("width", [128, 2048])
+def test_ordered_half_frozen_rms(monkeypatch, width):
+    backend = _backend()
+    rng = np.random.default_rng(1448)
+    a = rng.normal(size=(17, width)).astype(np.float16)
+    g = rng.normal(size=width).astype(np.float16)
+    v = rng.normal(size=a.shape).astype(np.float16)
+    x = _tensor(a, torch.float16, True)
+    w = _tensor(g, torch.float16)
+    with jt.flag_scope(amp_reg=0):
+        monkeypatch.delenv("JITTOR_TORCH_ORDERED_FP16_RMS", raising=False)
+        assert not backend._supports_float16_rms_training(x, w)
+        monkeypatch.setenv("JITTOR_TORCH_ORDERED_FP16_RMS", "1")
+        assert backend._supports_float16_rms_training(x, w)
+        assert not backend._supports_float16_rms_training(x, _tensor(g, torch.float16, True))
+        from jittor._runtime.dispatch import try_dispatch
+        with tensor_frontend(type(x), like=x, default_placement=False):
+            y = try_dispatch("nn.rms_norm.training", x, w, 1e-5)
+        assert y is not None
+        y.backward(_tensor(v, torch.float16))
+        actual = _host(y, torch.float16)
+        gradient = _host(x.grad, torch.float16)
+    wide = a.astype(np.float64)
+    inv = (np.mean(wide**2, axis=-1, keepdims=True) + 1e-5)**-0.5
+    upstream = (v * g).astype(np.float64)
+    expected = upstream * inv - wide * inv**3 * (wide * upstream).mean(-1, keepdims=True)
+    _nonzero_close(actual, (wide * inv).astype(np.float16) * g, 2e-3, 2e-5)
+    _nonzero_close(gradient, expected, 2e-3, 2e-5)

@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import math
+import os
 
 import jittor as jt
 from jittor._runtime.core_api import _output_requires_grad
@@ -476,13 +477,14 @@ class _Bfloat16RmsSquare(jt.Function):
             return (gradient * 2) * self.original_input
 
 
-def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
+def _supports_ordered_rms_training(x, gamma, epsilon, dtype, width_limit):
     from jittor._core.dtypes import dtype_name
     if not (isinstance(x, jt.Var) and isinstance(gamma, jt.Var)
             and bool(getattr(jt.compiler, "is_cuda", False))
             and jt.flags.use_cuda and not jt.flags.no_grad
-            and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
-            and dtype_name(x.dtype) == dtype_name(gamma.dtype) == "bfloat16"
+            and (not jt.flags.amp_reg or (dtype == "bfloat16" and
+                 int(jt.flags.amp_reg) == int(jt.amp_flags.prefer_bfloat16)))
+            and dtype_name(x.dtype) == dtype_name(gamma.dtype) == dtype
             and bool(x.requires_grad) and not bool(gamma.requires_grad)
             and x._storage_is_contiguous() and gamma._storage_is_contiguous()):
         return False
@@ -498,9 +500,29 @@ def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
     # Wider generic multiply-adjoint reductions are not repeatable yet.
     # Keep those shapes on the existing portable path.
     return bool(shape and all(n > 0 for n in shape)
-                and 128 <= shape[-1] <= 1024 and shape[-1] % 4 == 0
+                and 128 <= shape[-1] <= width_limit and shape[-1] % 4 == 0
                 and tuple(gamma.shape) == (shape[-1],)
                 and math.isfinite(eps) and eps > 0.0)
+
+
+def _supports_bfloat16_rms_training(x, gamma, epsilon=1e-6):
+    return _supports_ordered_rms_training(x, gamma, epsilon, "bfloat16", 1024)
+
+
+def _supports_float16_rms_training(x, gamma, epsilon=1e-6):
+    return (os.getenv("JITTOR_TORCH_ORDERED_FP16_RMS") == "1"
+            and _supports_ordered_rms_training(x, gamma, epsilon, "float16", 2048))
+
+
+@optional_kernel("nn.rms_norm.training", "cuda", dtypes=("float16",),
+                 supports=_supports_float16_rms_training, priority=10)
+def _float16_rms_norm_training_cuda(x, gamma, epsilon=1e-6):
+    # The ordered primitives operate in FP32. Round before the frozen affine.
+    with jt.flag_scope(amp_reg=0):
+        wide = x.float32()
+        mean = _OrderedBf16Mean.apply(_Bfloat16RmsSquare.apply(wide))
+        inverse = _DirectBf16Rsqrt.apply(mean + float(epsilon))
+        return gamma * _Bfloat16RmsScale.apply(wide, inverse).float16()
 
 
 @optional_kernel("nn.rms_norm.training", "cuda", dtypes=("bfloat16",),
