@@ -12,6 +12,11 @@ def _register_leaf(v):
 def _initial_leaf_gradient(parameter, gradient):
     """Apply AccumulateGrad's dense layout contract without changing AD edges."""
     sizes, strides = tuple(parameter.shape), parameter.stride()
+    # ZeRO restores an empty placeholder after the VJP. Its physical strides
+    # no longer describe the logical parameter consumed by gradient reduction.
+    if (sizes == (0,) and hasattr(parameter, "ds_tensor") and hasattr(parameter, "ds_shape")
+            and tuple(parameter.ds_shape) == tuple(gradient.shape)):
+        return gradient.contiguous()
     extent = 1
     dense = True
     for axis in sorted(range(len(sizes)), key=lambda i: strides[i]):

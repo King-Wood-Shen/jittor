@@ -88,7 +88,7 @@ class _Rematerialize(Function):
         try:
             if self.preserve_rng_state:
                 _rng_restore(self.rng_before)
-            with jt.enable_grad(), jt.flag_scope(auto_graph_replay=0, **self.amp_flags), self.context_fn(), self.capture.replay(leaves) as fn:
+            with jt.enable_grad(), jt.flag_scope(auto_graph_replay=0, **self.amp_flags), self.context_fn(), self.replay(self.capture, leaves) as fn:
                 args, kwargs = unflatten(self.capture.spec, leaves)
                 outputs = fn(*args, **kwargs)
                 flat = []
@@ -142,7 +142,8 @@ def checkpoint(function, *args, use_reentrant=True, preserve_rng_state=True,
 
 
 def _checkpoint_impl(function, args, kwargs, *, use_reentrant=True,
-                     preserve_rng_state=True, context_fn=None, grad_optional=None):
+                     preserve_rng_state=True, context_fn=None, grad_optional=None,
+                     replay=Capture.replay):
     """Internal replay entry with an explicit per-instance backward policy."""
     import jittor as jt
 
@@ -160,6 +161,7 @@ def _checkpoint_impl(function, args, kwargs, *, use_reentrant=True,
     capture.prepare_buffers()
     op = _Rematerialize()
     op.capture = capture
+    op.replay = replay
     op.grad_optional = grad_optional or jt.core.grad_optional
     op.needs_grad = needs_grad
     op.input_versions = [(value.id, value._autograd_version()) for value in capture.values]
