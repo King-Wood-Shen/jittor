@@ -1859,7 +1859,23 @@ def _tensor_rsub(self, other):
     return _promoting_binary(self, other, '__rsub__', True)
 
 
+def _autocast_fp32_integral_pair(left, right):
+    # Promotion yields FP32. Casting back after native AMP has rounded the
+    # product or quotient cannot restore low bits in masked reductions.
+    if not isinstance(right, _NativeVar) or not _amp_context.torch_autocast_active():
+        return False
+    api = get_install_context(_owner.jt).state["tensor_native_api"]
+    lhs = _own_dtype_name(left, api)
+    rhs = _own_dtype_name(right, api)
+    integral = ("bool", "uint8", "int8", "int16", "int32", "int64")
+    return ((lhs == "float32" and rhs in integral)
+            or (rhs == "float32" and lhs in integral))
+
+
 def _tensor_mul(self, other):
+    if _autocast_fp32_integral_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _promoting_binary(self, other, '__mul__', False)
     half_scalar = _bfloat_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
@@ -1885,6 +1901,9 @@ def _tensor_mul(self, other):
 
 
 def _tensor_rmul(self, other):
+    if _autocast_fp32_integral_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _promoting_binary(self, other, '__rmul__', True)
     half_scalar = _bfloat_python_float_mul(self, other)
     if half_scalar is not None:
         return half_scalar
@@ -1936,6 +1955,9 @@ def _tensor_rpow(self, other):
 
 
 def _tensor_truediv(self, other):
+    if _autocast_fp32_integral_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _true_division(self, other, '__truediv__')
     result = _cuda_python_scalar_true_division(self, other)
     if result is not None:
         return result
@@ -1948,6 +1970,9 @@ def _tensor_truediv(self, other):
 
 
 def _tensor_rtruediv(self, other):
+    if _autocast_fp32_integral_pair(self, other):
+        with _owner.jt.flag_scope(amp_reg=0):
+            return _true_division(self, other, '__rtruediv__')
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 7)

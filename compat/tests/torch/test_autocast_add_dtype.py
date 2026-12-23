@@ -46,3 +46,25 @@ def test_mixed_residual_preserves_fp32_values_and_gradients(dtype):
     residual.sum().backward()
     assert x.grad.dtype == torch.float32 and x.grad.tolist() == [[2.0], [2.0]]
     assert y.grad.dtype == dtype and y.grad.tolist() == [4.0, 4.0]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires real CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_autocast_integral_mask_and_count(dtype):
+    values = torch.tensor([[256.0625, 1.0001220703125], [4.000244140625, 9.]],
+                          device="cuda", dtype=torch.float32, requires_grad=True)
+    mask = torch.tensor([[1], [0]], device="cuda", dtype=torch.int64)
+    count = torch.tensor([2, 4], device="cuda", dtype=torch.int32)
+    with torch.autocast("cuda", dtype=dtype):
+        masked = values * mask
+        reverse = mask * values
+        quotient = values / count
+        reciprocal = count / values
+        narrow = values.to(dtype) * mask
+    assert narrow.dtype == dtype
+    for actual, expected in ((masked, values * mask), (reverse, mask * values),
+                             (quotient, values / count), (reciprocal, count / values)):
+        assert actual.dtype == torch.float32
+        assert torch.equal(actual, expected)
+    (masked + quotient).sum().backward()
+    assert values.grad.tolist() == [[1.5, 1.25], [0.5, 0.25]]
