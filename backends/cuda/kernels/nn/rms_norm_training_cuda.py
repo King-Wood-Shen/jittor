@@ -480,12 +480,15 @@ class _Bfloat16RmsSquare(jt.Function):
 def _supports_ordered_rms_training(x, gamma, epsilon, dtype, width_limit):
     from jittor._core.dtypes import dtype_name
     preferred = jt.amp_flags.prefer16 if dtype == "float16" else jt.amp_flags.prefer_bfloat16
+    # Reentrant checkpointing runs the first forward under no_grad. The
+    # opt-in FP16 path must round the same way on that pass and on replay.
+    frozen_forward = dtype == "float16" and bool(jt.flags.no_grad)
     if not (isinstance(x, jt.Var) and isinstance(gamma, jt.Var)
             and bool(getattr(jt.compiler, "is_cuda", False))
-            and jt.flags.use_cuda and not jt.flags.no_grad
+            and jt.flags.use_cuda and (frozen_forward or not jt.flags.no_grad)
             and int(jt.flags.amp_reg) in (0, int(preferred))
             and dtype_name(x.dtype) == dtype_name(gamma.dtype) == dtype
-            and bool(x.requires_grad) and not bool(gamma.requires_grad)
+            and (frozen_forward or bool(x.requires_grad)) and not bool(gamma.requires_grad)
             and x._storage_is_contiguous() and gamma._storage_is_contiguous()):
         return False
     # Dispatch checks the shared actual device; reject explicit host operands

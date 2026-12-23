@@ -240,3 +240,24 @@ def test_ordered_half_frozen_rms(monkeypatch, width, amp):
     expected = upstream * inv - wide * inv**3 * (wide * upstream).mean(-1, keepdims=True)
     _nonzero_close(actual, (wide * inv).astype(np.float16) * g, 2e-3, 2e-5)
     _nonzero_close(gradient, expected, 2e-3, 2e-5)
+
+
+@pytest.mark.parametrize("amp", [False, True])
+def test_ordered_half_reentrant_forward(monkeypatch, amp):
+    backend = _backend()
+    rng = np.random.default_rng(1520)
+    x = _tensor(rng.normal(size=(17, 2048)).astype(np.float16), torch.float16, True)
+    w = _tensor(rng.normal(size=2048).astype(np.float16), torch.float16)
+    from jittor._runtime.dispatch import try_dispatch
+    with jt.flag_scope(amp_reg=0), tensor_frontend(type(x), like=x, default_placement=False):
+        with torch.autocast("cuda", dtype=torch.float16) if amp else nullcontext():
+            monkeypatch.delenv("JITTOR_TORCH_ORDERED_FP16_RMS", raising=False)
+            with torch.no_grad():
+                assert not backend._supports_float16_rms_training(x, w)
+            monkeypatch.setenv("JITTOR_TORCH_ORDERED_FP16_RMS", "1")
+            with torch.no_grad():
+                first = try_dispatch("nn.rms_norm.training", x, w, 1e-5)
+                assert first is not None and not first.requires_grad
+            replay = try_dispatch("nn.rms_norm.training", x, w, 1e-5)
+            assert replay is not None and replay.requires_grad
+        np.testing.assert_array_equal(_host(first, torch.float16), _host(replay, torch.float16))
