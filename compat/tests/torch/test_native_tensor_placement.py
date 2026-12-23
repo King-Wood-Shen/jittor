@@ -365,3 +365,21 @@ def test_arange_accelerator_bound_uses_factory_device():
             assert torch.arange(bound).is_cuda
             assert torch.arange(bound, device="cpu").device.type == "cpu"
         assert bound.is_cuda
+
+
+@pytest.mark.parametrize("source,ambient", [("cpu", "cuda"), ("cuda", "cpu")])
+def test_fused_position_stack_placement(monkeypatch, source, ambient):
+    import torch
+    from jittor.ops import concatenation as cat_ops
+    with _cuda_runtime():
+        monkeypatch.setattr(cat_ops, "_tracing", lambda: True)
+        h = torch.tensor([0, 0, 1, 1], dtype=torch.long, device=source).view(4, 1)
+        w = torch.tensor([0, 1, 0, 1], dtype=torch.long, device=source).view(4, 1)
+        with torch.device(ambient):
+            def unexpected(*args):
+                pytest.fail("position views should take the fused path")
+            monkeypatch.setattr(cat_ops, "_concat_bounded", unexpected)
+            result = cat_ops._concat_after_kernel([h, w], 1, h.dtype)
+            assert result.device == h.device
+            assert result.tolist() == [[0, 0], [0, 1], [1, 0], [1, 1]]
+            assert torch.empty(1).device.type == ambient

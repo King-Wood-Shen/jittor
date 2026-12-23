@@ -63,6 +63,21 @@ def _allocate_where_the_inputs_are(x):
     jt = _jt()
 
     device_id = int(getattr(x, "device_id", -1))
+    core = jt.core
+    backend = int(x.placement_backend)
+    ambient = core._current_tensor_placement() if backend >= 0 else None
+    if ambient is not None and tuple(ambient) != (backend, max(device_id, 0)):
+        # Placement requests apply to factories. This scratch destination
+        # is part of an operation and has to match its inputs instead.
+        device = max(device_id, 0)
+        token = core._set_tensor_placement(backend, device)
+        previous = core._set_construction_placement(backend, device)
+        try:
+            yield
+        finally:
+            core._restore_construction_placement(previous)
+            core._reset_tensor_placement(token)
+        return
     previous = int(jt.current_device())
     with _placement_scope(x):
         if device_id < 0 or device_id == previous:
@@ -97,18 +112,7 @@ def _empty_where_the_inputs_are(x, shape, dtype):
     device_id = int(x.device_id)
     backend = int(x.placement_backend)
     ambient = core._current_tensor_placement() if backend >= 0 else None
-    if ambient is not None and tuple(ambient) != (backend, max(device_id, 0)):
-        # Placement requests apply to factories. This scratch destination
-        # is part of an operation and has to match its inputs instead.
-        device = max(device_id, 0)
-        token = core._set_tensor_placement(backend, device)
-        previous = core._set_construction_placement(backend, device)
-        try:
-            return jt.empty(shape, dtype=dtype)
-        finally:
-            core._restore_construction_placement(previous)
-            core._reset_tensor_placement(token)
-    if ((backend < 0 or ambient is not None)
+    if ((backend < 0 or (ambient is not None and tuple(ambient) == (backend, max(device_id, 0))))
             and (device_id < 0 or device_id == int(jt.current_device()))):
         return jt.empty(shape, dtype=dtype)
     with _allocate_where_the_inputs_are(x):
@@ -331,7 +335,9 @@ def _concat_after_kernel(arr, dim, dtype):
     if _tracing is None:
         from .._runtime.step_capture import tracing as _tracing
     if _tracing():
-        fused = _concat_fused(arr, dim, dtype)
+        # Replay allocates both reindex bounds and a position index.
+        with _allocate_where_the_inputs_are(arr[0]):
+            fused = _concat_fused(arr, dim, dtype)
         if fused is not None:
             return fused
     return _concat_bounded(arr, dim, dtype)
