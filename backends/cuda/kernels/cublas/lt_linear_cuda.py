@@ -302,6 +302,9 @@ def _source(rows, cin, cout, dtype, prefer_heuristic=False):
     # BF16 accumulation order depends on the algorithm. For the opt-in
     # vision projection, use the first cuBLASLt recommendation directly.
     count = 1 if prefer_heuristic else _CANDIDATES
+    # For the short VL down projection the 1 MiB heuristic uses split-K 3,
+    # matching the reference BF16 reduction. The 8 MiB choice uses split-K 2.
+    workspace_limit = (1 << 20) if prefer_heuristic and (cin, cout) == (3420, 1280) else _WORKSPACE
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
@@ -361,9 +364,9 @@ def _source(rows, cin, cout, dtype, prefer_heuristic=False):
     JtLtChoice& choice = choices[slot];
     if (!choice.ready) {{
         choice.ready = true;
-        JtLtWorkspace probe({_WORKSPACE});
+        JtLtWorkspace probe({workspace_limit});
         void* ws = probe.ptr;
-        size_t wsize = ws ? (size_t){_WORKSPACE} : 0;
+        size_t wsize = ws ? (size_t){workspace_limit} : 0;
         cublasLtMatmulPreference_t pref = nullptr;
         cublasLtMatmulPreferenceCreate(&pref);
         cublasLtMatmulPreferenceSetAttribute(
@@ -789,7 +792,8 @@ def lt_linear_cuda(x, weight, bias):
         """)
         return value.cast(dtype)
     prefer_heuristic = (dtype == "bfloat16"
-                        and (cin, cout) in ((1280, 1280), (5120, 5120), (5120, 2048))
+                        and ((cin, cout) in ((1280, 1280), (5120, 5120), (5120, 2048))
+                             or (rows, cin, cout) == (2640, 3420, 1280))
                         and os.environ.get("JITTOR_VISION_LT_HEURISTIC") == "1")
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
                    cuda_header=_HEADER,
