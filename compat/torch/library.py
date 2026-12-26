@@ -226,6 +226,22 @@ class _RegisteredOp:
                 )
             _set_item(self._implementations, key, function)
 
+    def register_fake(self, fn=None, *, allow_override=False):
+        """Register shape inference on the same operator as the real kernels."""
+        def register(function):
+            if not callable(function):
+                raise TypeError("register_fake expects a callable")
+            with InstallTransaction._lock:
+                if self._fake_impl is not None and not allow_override:
+                    raise RuntimeError(
+                        "operator %s::%s already has a fake implementation"
+                        % (self.namespace, self.name)
+                    )
+                _set_attr(self, "_fake_impl", function)
+            return function
+
+        return register if fn is None else register(fn)
+
     def select_impl(self, args=(), kwargs=None):
         """Pick the kernel torch's dispatcher would pick for these arguments.
 
@@ -406,12 +422,7 @@ class Library:
         return None
 
     def _register_fake(self, op_name, fn, _stacklevel=1, *, allow_override=False):
-        op = self._op(op_name)
-        if op._fake_impl is not None and not allow_override:
-            raise RuntimeError(
-                "operator %s::%s already has a fake implementation" % (self.ns, op.name)
-            )
-        _set_attr(op, "_fake_impl", fn)
+        self._op(op_name).register_fake(fn, allow_override=allow_override)
         return None
 
 
@@ -454,6 +465,7 @@ def custom_op(name=None, fn=None, *args, **kwargs):
                 "CompositeExplicitAutograd", override or implementation,
                 allow_override=True
             )
+            return op
         return implementation
 
     return decorator(fn) if fn is not None else decorator
@@ -462,7 +474,7 @@ def custom_op(name=None, fn=None, *args, **kwargs):
 def register_fake(op, func=None, *, lib=None, **kwargs):
     def decorator(function):
         if isinstance(op, _RegisteredOp):
-            _set_attr(op, "_fake_impl", function)
+            op.register_fake(function, **kwargs)
         elif isinstance(op, str) and "::" in op:
             namespace, name = op.split("::", 1)
             target = lib or Library(namespace, "FRAGMENT")
