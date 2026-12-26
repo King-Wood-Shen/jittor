@@ -161,7 +161,7 @@ def _short_softmax_forward(x, length, log, zero_all_neg_inf):
 
 
 @lru_cache(maxsize=256)
-def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False):
+def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, fp32_opmath=False):
     # The generated Function class and CUDA source depend only on the reduced
     # length and log mode. Building both inside every softmax call added tens of
     # microseconds of Python graph-construction overhead even after the kernel
@@ -182,13 +182,13 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
     if length % tnum != 0:
         for_loop += f"if ((i*{tnum}+threadIdx.x)*{ILP} < len)\n"
 
-    # BF16 storage is packed as before, but subtraction/exp/division stay
+    # Low-precision storage is packed as before, but subtraction/exp/division stay
     # FP32 until the final output conversion, like the FP32 kernel.
-    work_type = "float" if bf16_opmath else "in0_type"
-    log_type = "float32" if bf16_opmath else "@in0_type"
+    work_type = "float" if fp32_opmath else "in0_type"
+    log_type = "float32" if fp32_opmath else "@in0_type"
     load = f"vload<sizeof(in0_type)*{ILP}>(v[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);"
     store = f"vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], v[i]);"
-    if bf16_opmath:
+    if fp32_opmath:
         load = f"""{{
             in0_type packed[{ILP}];
             vload<sizeof(in0_type)*{ILP}>(packed, &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
@@ -202,8 +202,8 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
             vload<sizeof(in0_type)*{ILP}>(&y[id+(i*{tnum}+threadIdx.x)*{ILP}], packed);
         }}"""
 
-    # Only BF16 backward changes opmath. Keep the legacy source generated for
-    # other dtypes; preserve the Native product temporary and final BF16 store.
+    # For FP16 log-softmax, subtract the unrounded exponential product
+    # before packing the gradient. Ordinary FP16 softmax is unchanged.
     grad_load = f"""
         vload<sizeof(in0_type)*{ILP}>(vx[i], &x[id+(i*{tnum}+threadIdx.x)*{ILP}]);
         vload<sizeof(in0_type)*{ILP}>(vy[i], &y[id+(i*{tnum}+threadIdx.x)*{ILP}]);
@@ -213,7 +213,7 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
     grad_sum = "float(vy[i][j])" if log else "float(vx[i][j]*vy[i][j])"
     grad_value = ("vy[i][j] - in0_type(expf(vx[i][j]) * reduce_var)" if log
                   else "vx[i][j] * (vy[i][j] - in0_type(reduce_var))")
-    if bf16_opmath:
+    if fp32_opmath:
         grad_load = f"""
         in0_type packed_x[{ILP}];
         in1_type packed_y[{ILP}];
@@ -449,7 +449,8 @@ def _softmax_v1(a, log=False, zero_all_neg_inf=False, dim=-1):
     length = int(a.shape[-1])
     kind, threads = _softmax_schedule(length)
     cls = (_softmax_v1_cls(length, bool(log), bool(zero_all_neg_inf),
-                           dtype_name(a.dtype) == "bfloat16")
+                           dtype_name(a.dtype) == "bfloat16" or
+                           (bool(log) and dtype_name(a.dtype) == "float16"))
            if kind == "register" else
            _softmax_streaming_cls(threads, bool(log), bool(zero_all_neg_inf)))
     return cls()(a)
