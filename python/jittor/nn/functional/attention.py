@@ -4,6 +4,7 @@ from jittor._core.dtypes import dtype_name as _jittor_dtype_name
 
 from contextlib import nullcontext
 import math
+import os
 
 import jittor as jt
 from jittor._core.flags import _output_requires_grad
@@ -367,6 +368,14 @@ def scaled_dot_product_attention(
             repeated_key is not None
             and repeated_value is not None
             and repeated_key[1] == repeated_value[1]
+            # Folding explicit repeats bypasses the ordered broadcast gradient.
+            and not (
+                5 <= repeated_key[1] <= 8
+                and os.environ.get("JITTOR_TORCH_ORDERED_HEAD_GRAD") == "1"
+                and dispatch_context().backend == "cuda"
+                and _jittor_dtype_name(query.dtype) == "bfloat16"
+                and _output_requires_grad(key, value)
+            )
         ):
             fused = try_dispatch(
                 "nn.fused_attention_gqa",

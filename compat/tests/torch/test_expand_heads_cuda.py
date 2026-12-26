@@ -44,3 +44,31 @@ def test_expand_heads_autocast_cuda(monkeypatch):
         assert x.grad.is_cuda and x.grad.dtype == torch.bfloat16
         np.testing.assert_array_equal(x.grad.float().cpu().numpy(), np.ones(x.shape))
     assert jt.core.backend_fallback_count() == before
+
+
+def test_ordered_expansion_survives_attention(monkeypatch):
+    """A single visible key makes each incoming V gradient exactly the seed."""
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_HEAD_GRAD", "1")
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        options = dict(device="cuda", dtype=torch.bfloat16)
+        query = torch.zeros((1, 14, 1, 64), **options)
+        key = torch.zeros((1, 2, 1, 64), **options)
+        value = torch.ones((1, 2, 1, 64), requires_grad=True, **options)
+
+        def expand(tensor):
+            return tensor[:, :, None].expand(1, 2, 7, 1, 64).reshape(1, 14, 1, 64)
+
+        repeated = expand(value)
+        output = torch.nn.functional.scaled_dot_product_attention(
+            query, expand(key), repeated, dropout_p=0.0)
+        seed = np.zeros((1, 2, 7, 1, 64), dtype=np.float32)
+        seed[:, :, 0] = 2 ** 25
+        seed[:, :, 1] = 1
+        seed[:, :, 4] = -(2 ** 25)
+        grad = torch.tensor(seed.reshape(1, 14, 1, 64), **options)
+        expanded_grad, merged = torch.autograd.grad(
+            output, (repeated, value), grad_outputs=grad)
+        assert torch.equal(expanded_grad, grad)
+        assert torch.equal(merged, torch.ones_like(value))
+    assert jt.core.backend_fallback_count() == before
