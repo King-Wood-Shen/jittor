@@ -226,6 +226,10 @@ class _RegisteredOp:
                 )
             _set_item(self._implementations, key, function)
 
+    def register_autograd(self, backward, /, *, setup_context=None):
+        """Attach the gradient rule to this dispatcher entry."""
+        return register_autograd(self, backward, setup_context=setup_context)
+
     def register_fake(self, fn=None, *, allow_override=False):
         """Register shape inference on the same operator as the real kernels."""
         def register(function):
