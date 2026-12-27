@@ -318,6 +318,19 @@ def _aten_mm(self, mat2):
     return mm(self, mat2)
 
 
+def _aten_assert_async(self):
+    # The shim's eager assertion synchronizes. It has no message overload.
+    from .installers.tensor import _assert_async
+    if not isinstance(self, jt.Var):
+        raise TypeError("aten::_assert_async expects a tensor")
+    if self.numel() != 1:
+        raise RuntimeError("aten::_assert_async expects a single element")
+    return _assert_async(self)
+
+
+_ATEN_KERNELS = {"mm": _aten_mm, "_assert_async": _aten_assert_async}
+
+
 class _OpNamespace:
     def __init__(self, namespace):
         object.__setattr__(self, "_namespace", namespace)
@@ -338,11 +351,11 @@ class _OpNamespace:
         ops = object.__getattribute__(self, "_ops")
         if name in ops:
             return ops[name]
-        if name == "mm" and self._namespace == "aten":
+        if self._namespace == "aten" and name in _ATEN_KERNELS:
             with InstallTransaction._lock:
                 if name not in ops:
                     self.get_or_create(name).register_impl(
-                        "CompositeExplicitAutograd", _aten_mm)
+                        "CompositeExplicitAutograd", _ATEN_KERNELS[name])
                 return ops[name]
         raise AttributeError(
             "torch.ops.%s has no op '%s'" % (object.__getattribute__(self, "_namespace"), name)
