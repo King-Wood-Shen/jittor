@@ -369,6 +369,11 @@ def _bf16_math_requested(query, key, value, mask, dropout, scale, gqa):
 def scaled_dot_product_attention(query, key, value, attn_mask=None,
                                  dropout_p=0.0, is_causal=False,
                                  scale=None, enable_gqa=False, **kw):
+    """Compute scaled dot-product attention over query, key and value.
+
+    Set enable_gqa=True for grouped-query attention. The query head count
+    must be a multiple of the shared key and value head count.
+    """
     del kw
     if _bf16_math_requested(query, key, value, attn_mask, dropout_p, scale, enable_gqa):
         from jittor.nn.functional.attention import _ExplicitMathAttention, _expand_heads, _opmath_scope

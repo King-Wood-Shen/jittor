@@ -117,6 +117,13 @@ def _acl_sdpa_kernel(implementation):
 
 
 class TestSDPA(Base):
+    def test_enable_gqa_feature_discovery(self):
+        import inspect
+        sdpa = torch.nn.functional.scaled_dot_product_attention
+        self.assertIs(inspect.signature(sdpa).parameters["enable_gqa"].default, False)
+        # Unsloth discovers this option from the public function docstring.
+        self.assertIn("enable_gqa", sdpa.__doc__)
+
     def test_flash_statistics_follow_the_producer_owner(self):
         from jittor._runtime.state import RuntimeContext, RuntimeState
         owner = ModuleType("attention_stats_owner")
