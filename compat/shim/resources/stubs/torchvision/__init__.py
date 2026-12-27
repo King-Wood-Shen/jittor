@@ -174,6 +174,13 @@ def _to_tensor(pic):
     return _jt.array(arr.copy())
 
 def _resize(img, size, interpolation="bilinear", antialias=True, **kwargs):
+    if not isinstance(img, _jt.Var):
+        from PIL import Image
+        if isinstance(img, Image.Image):
+            if isinstance(size, (list, tuple)) and len(size) == 1:
+                size = size[0]
+            return Resize(size, interpolation, max_size=kwargs.get("max_size"),
+                          antialias=antialias)(img)
     from jittor.compat.torch.frontend import tensor_frontend
     from jittor.compat.torch.tensor_state import compatibility_owner
     with tensor_frontend(compatibility_owner(_jt).Var, like=img, default_placement=False):
@@ -229,6 +236,14 @@ def _pad(img, padding, fill=0, padding_mode="constant", **k):
         l, t, r, b = padding
     else:
         return _nn.pad(img, list(padding), mode="constant", value=fill)
+    if not isinstance(img, _jt.Var) and padding_mode == "constant":
+        from PIL import Image, ImageOps
+        if isinstance(img, Image.Image):
+            if isinstance(fill, (tuple, list)):
+                fill = tuple(fill) if len(fill) > 1 else fill[0]
+            if isinstance(fill, (int, float)) and len(img.getbands()) > 1:
+                fill = (int(fill),) * len(img.getbands())
+            return ImageOps.expand(img, border=(l, t, r, b), fill=fill)
     return _nn.pad(img, [l, r, t, b], mode="constant", value=fill)
 
 def _crop(img, top, left, height, width, **k):

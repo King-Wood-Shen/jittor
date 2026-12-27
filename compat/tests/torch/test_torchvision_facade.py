@@ -17,6 +17,26 @@ _DEVICES = [("cpu", 0)] + (
 
 class TestTorchvisionFacade(unittest.TestCase):
 
+    def test_functional_pad_pillow_rgb(self):
+        from PIL import Image
+        pic = Image.new("RGB", (3, 5), color=(1, 2, 3))
+        padded = F.pad(pic, [1, 2, 3, 4], fill=[255, 254, 253])
+        self.assertEqual(padded.size, (7, 11))
+        self.assertEqual(padded.getpixel((0, 1)), (255, 254, 253))
+        self.assertEqual(padded.getpixel((1, 2)), (1, 2, 3))
+        self.assertEqual(F.pad(pic, 1, fill=17).getpixel((0, 0)), (17, 17, 17))
+
+    def test_functional_resize_pillow_rgb(self):
+        from PIL import Image
+        pic = Image.fromarray(np.arange(6 * 9 * 3, dtype=np.uint8).reshape(6, 9, 3))
+        expected = pic.resize((11, 4), Image.Resampling.BILINEAR)
+        actual = F.resize(pic, [4, 11])
+        self.assertIsInstance(actual, Image.Image)
+        self.assertEqual(actual.size, expected.size)
+        self.assertEqual(actual.tobytes(), expected.tobytes())
+        self.assertEqual(F.resize(pic, [4]).size, (6, 4))
+
+
     def test_color_crop_and_multidimensional_pad(self):
         for name, use_cuda in _DEVICES:
             with self.subTest(device=name), jt.flag_scope(use_cuda=use_cuda):
