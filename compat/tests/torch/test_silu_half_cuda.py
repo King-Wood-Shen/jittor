@@ -17,3 +17,17 @@ def test_silu_half_forward_and_grad():
     assert grad.dtype == x.dtype and torch.equal(grad, expected_grad)
     with torch.no_grad():
         assert torch.equal(torch.nn.functional.silu(x), expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_silu_half_module_shape_change():
+    module = torch.nn.SiLU().cuda()
+    for width in (776, 587, 587):
+        x = torch.linspace(-5., 5., width * 8, device='cuda').half()
+        x = x.reshape(8, width).detach().requires_grad_()
+        y = module(x)
+        ref = torch.nn.functional.silu(x)
+        assert torch.equal(y, ref)
+        grad, = torch.autograd.grad(y.float().sum(), x)
+        expected, = torch.autograd.grad(ref.float().sum(), x)
+        assert torch.equal(grad, expected)
