@@ -28,6 +28,7 @@ from jittor.backends.cuda.kernels.nn import softmax_cuda as softmax_cuda
 # real `jittor.backends` for the import to find.
 from jittor.backends.cuda.kernels.nn import (
     flash_attention_cuda as flash_attention_cuda,
+    ordered_embedding_cuda as ordered_embedding_cuda,
 )
 # `nn.fused_attention`: cuDNN's fused attention for float16/bfloat16 and a
 # memory-efficient float32 kernel, published the same way.
