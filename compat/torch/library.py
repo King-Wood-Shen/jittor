@@ -307,6 +307,13 @@ class _RegisteredOp:
         return "%s.%s" % (self.namespace, self.name)
 
 
+def _aten_mm(self, mat2):
+    from .installers.numerical.linalg import mm
+    if self.ndim != 2 or mat2.ndim != 2:
+        raise RuntimeError("aten::mm expects two matrices")
+    return mm(self, mat2)
+
+
 class _OpNamespace:
     def __init__(self, namespace):
         object.__setattr__(self, "_namespace", namespace)
@@ -327,6 +334,12 @@ class _OpNamespace:
         ops = object.__getattribute__(self, "_ops")
         if name in ops:
             return ops[name]
+        if name == "mm" and self._namespace == "aten":
+            with InstallTransaction._lock:
+                if name not in ops:
+                    self.get_or_create(name).register_impl(
+                        "CompositeExplicitAutograd", _aten_mm)
+                return ops[name]
         raise AttributeError(
             "torch.ops.%s has no op '%s'" % (object.__getattribute__(self, "_namespace"), name)
         )
