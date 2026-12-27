@@ -1,5 +1,7 @@
 """CUDA softmax kernels owned by the neural-network backend domain."""
 
+import os
+
 import jittor as jt
 from jittor import nn
 from jittor._core.dtypes import dtype_name
@@ -19,6 +21,50 @@ def _supports_softmax(a, log=False, zero_all_neg_inf=False, dim=-1):
 
 def can_softmax_v1(a, dim):
     return select_kernel("nn.softmax", a, dim=dim) is not None
+
+
+def _ordered_long_forward(x):
+    return jt.code(x.shape, x.dtype, [x], cuda_src="""
+__global__ void ordered_softmax(const float* x, float* y, int len) {
+    // Four adjacent values per lane. Rows need not fill the last tile.
+    const int lane = threadIdx.x;
+    const long long base = (long long)blockIdx.x * len;
+    __shared__ float part[1024];
+    float peak = -INFINITY;
+    for (int i = lane; i < len; i += 1024)
+        peak = fmaxf(peak, x[base+i]);
+    part[lane] = peak;
+    __syncthreads();
+    for (int k = 512; k; k >>= 1) {
+        if (lane < k) part[lane] = fmaxf(part[lane], part[lane+k]);
+        __syncthreads();
+    }
+    peak = part[0];
+    __syncthreads();
+    float sum = 0.0f;
+    for (int i = lane*4; i < len; i += 4096) {
+        #pragma unroll
+        for (int j = 0; j < 4; j++)
+            sum += expf(x[base+i+j] - peak);
+    }
+    // First reduce within each warp, then across its 32 peers.
+    for (int k = 16; k; k >>= 1)
+        sum = __fadd_rn(sum, __shfl_xor_sync(0xffffffffu, sum, k));
+    if ((lane & 31) == 0) part[lane >> 5] = sum;
+    __syncthreads();
+    sum = part[lane & 31];
+    for (int k = 16; k; k >>= 1)
+        sum = __fadd_rn(sum, __shfl_xor_sync(0xffffffffu, sum, k));
+    for (int i = lane; i < len; i += 1024)
+        y[base+i] = __fdiv_rn(expf(x[base+i] - peak), sum);
+}
+int len = in0->shape[in0->shape.size()-1];
+int rows = in0->numel() / len;
+if (rows) {
+    ordered_softmax<<<rows, 1024>>>(in0_p, out0_p, len);
+    CHECK(0 == cudaGetLastError());
+}
+""")
 
 
 def _softmax_schedule(length):
@@ -242,6 +288,12 @@ def _softmax_v1_cls(length, log=False, zero_all_neg_inf=False, bf16_opmath=False
 
     class CodeSoftmax(jt.Function):
         def execute(self, x):
+            if (8192 <= length <= 16384 and length % 4 == 0
+                    and not log and not zero_all_neg_inf and dtype_name(x.dtype) == "float32"
+                    and os.getenv("JITTOR_TORCH_ORDERED_LONG_SOFTMAX") == "1"
+                    and dispatch_context(x).backend == "cuda"):
+                self.save_vars = _ordered_long_forward(x)
+                return self.save_vars
             if (length <= 2048 and dtype_name(x.dtype) in ("float32", "bfloat16")
                     and dispatch_context(x).backend == "cuda"):
                 self.save_vars = _short_softmax_forward(x, length, log, zero_all_neg_inf)
