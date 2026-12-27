@@ -14,6 +14,36 @@ from .module_methods import _install_module_methods
 from .rnn import _rnn_pad_sequence, PackedSequence, pack_padded_sequence, pad_packed_sequence
 from .norm_utils import _get_total_norm, _clip_grads_with_norm_
 
+class BlockMask:
+    """Sparse attention metadata. Moving it preserves the original mask callable."""
+
+    def __init__(self, seq_lengths, kv_num_blocks, kv_indices, full_kv_num_blocks,
+                 full_kv_indices, q_num_blocks, q_indices, full_q_num_blocks,
+                 full_q_indices, BLOCK_SIZE, mask_mod):
+        if kv_num_blocks is None or kv_indices is None:
+            raise ValueError("BlockMask requires key/value block counts and indices")
+        if kv_indices.dim() < 2:
+            raise RuntimeError("BlockMask requires at least two index dimensions")
+        for counts, indices in ((full_kv_num_blocks, full_kv_indices),
+                                (q_num_blocks, q_indices), (full_q_num_blocks, full_q_indices)):
+            if (counts is None) != (indices is None):
+                raise ValueError("Block counts and indices must be provided together")
+        self.seq_lengths = seq_lengths
+        self.kv_num_blocks, self.kv_indices = kv_num_blocks, kv_indices
+        self.full_kv_num_blocks, self.full_kv_indices = full_kv_num_blocks, full_kv_indices
+        self.q_num_blocks, self.q_indices = q_num_blocks, q_indices
+        self.full_q_num_blocks, self.full_q_indices = full_q_num_blocks, full_q_indices
+        self.BLOCK_SIZE = BLOCK_SIZE
+        self.mask_mod = mask_mod
+
+    def to(self, device):
+        fields = (self.kv_num_blocks, self.kv_indices, self.full_kv_num_blocks,
+                  self.full_kv_indices, self.q_num_blocks, self.q_indices,
+                  self.full_q_num_blocks, self.full_q_indices)
+        tensors = [value.to(device) if value is not None else None for value in fields]
+        return BlockMask(self.seq_lengths, *tensors, self.BLOCK_SIZE, self.mask_mod)
+
+
 def _ddp_world_size():
     """This rank's view of the world. See collectives._world_size."""
     return _collectives._world_size()
@@ -181,7 +211,7 @@ def _install_nn_extras(nn, registry=None):
         flex_mod = _types_nn_private.ModuleType("torch.nn.attention.flex_attention")
         flex_mod.flex_attention = _flex_attention
         flex_mod.create_block_mask = _api_flex_mod_create_block_mask
-        flex_mod.BlockMask = type("BlockMask", (), {})
+        flex_mod.BlockMask = BlockMask
         flex_mod._DEFAULT_SPARSE_BLOCK_SIZE = 128
         flex_mod.and_masks = _api_flex_mod_and_masks
         flex_mod.or_masks = _api_flex_mod_or_masks
