@@ -4,6 +4,7 @@
 // This file is subject to the terms and conditions defined in
 // file 'LICENSE.txt', which is part of this source code package.
 // ***************************************************************
+#include <cmath>
 #include <random>
 
 #include "core/var.h"
@@ -77,6 +78,27 @@ void RandomOp::jit_run() {
     if (mt) {
         auto* __restrict__ x = output->ptr<T>();
         index_t num = output->num;
+        // In MT mode, complete FP32 blocks use one uniform per output.
+        // Drawing from std::normal_distribution consumes a variable number
+        // of words and shifts every subsequent initialization.
+        @if(@strcmp(@R,normal)==0,
+            @if(@strcmp(@T,float32)==0,
+                if (num >= 16 && num % 16 == 0) {
+                    for (index_t base=0; base<num; base+=16) {
+                        float u[16];
+                        for (int j=0; j<16; ++j)
+                            u[j] = ((*mt)() & 0xffffffu) * (1.0f/16777216.0f);
+                        for (int j=0; j<8; ++j) {
+                            float radius = sqrtf(-2.0f * logf(1.0f - u[j]));
+                            float angle = 6.2831853071795864769f * u[j+8];
+                            x[base+j] = radius * cosf(angle);
+                            x[base+j+8] = radius * sinf(angle);
+                        }
+                    }
+                    return;
+                }
+            ,)
+        ,)
         @if(@strcmp(@R,uniform)==0,
             std::uniform_real_distribution<T> distribution(0.0,1.0);,
             std::normal_distribution<T> distribution(0.0,1.0);
