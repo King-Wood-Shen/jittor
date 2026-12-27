@@ -706,6 +706,44 @@ def install(ctx):
         g.compiler = _compiler
     _inductor = _types2.ModuleType("torch._inductor")
     _inductor.__path__ = []
+    # Eager clients use these hardware hints without compiling a graph.
+    class DeviceProperties(_typing.NamedTuple):
+        type: str
+        index: int
+        multi_processor_count: int
+        cc: int
+        major: _typing.Optional[int] = None
+        regs_per_multiprocessor: _typing.Optional[int] = None
+        max_threads_per_multi_processor: _typing.Optional[int] = None
+        max_threads_per_block: _typing.Optional[int] = None
+        warp_size: _typing.Optional[int] = None
+
+        @classmethod
+        def create(cls, device):
+            import torch
+            if device.type != "cuda":
+                raise NotImplementedError("Only CUDA device hints are available")
+            index = device.index
+            if index is None:
+                index = torch.cuda.current_device()
+            if not 0 <= index < torch.cuda.device_count():
+                raise ValueError("Invalid CUDA device ordinal")
+            props = torch.cuda.get_device_properties(index)
+            return cls("cuda", index, props.multi_processor_count,
+                       props.major * 10 + props.minor, props.major,
+                       props.regs_per_multiprocessor, props.max_threads_per_multi_processor,
+                       props.max_threads_per_block, props.warp_size)
+
+    runtime = _types2.ModuleType("torch._inductor.runtime")
+    runtime.__path__ = []
+    hints = _types2.ModuleType("torch._inductor.runtime.hints")
+    DeviceProperties.__module__ = hints.__name__
+    DeviceProperties.__qualname__ = "DeviceProperties"
+    hints.DeviceProperties = DeviceProperties
+    runtime.hints = hints
+    _inductor.runtime = runtime
+    _modules[runtime.__name__] = runtime
+    _modules[hints.__name__] = hints
     _custom_graph_pass = _types2.ModuleType(
         "torch._inductor.custom_graph_pass")
     _custom_graph_pass.CustomGraphPass = CustomGraphPass
