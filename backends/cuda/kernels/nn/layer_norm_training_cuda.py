@@ -326,6 +326,13 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                     CHECK(0 == cudaGetLastError());
                     """)
                 return grad_x, grad_weight, grad_bias
+            # The ordered CUDA path admits widths divisible by four and at most
+            # 256 rows. Each lane takes eight adjacent rows before the tree sum.
+            ordered = scale_only and os.getenv("JITTOR_TORCH_ORDERED_LAYER_NORM") == "1"
+            reduction_rows = (1 if rows < 64 else 8 if rows < 128 else
+                              16 if rows < 256 else 32) if ordered else tile_y
+            run = 8 if ordered else 1
+            x_threads = 128 if ordered else threads
             grad_x, grad_weight, grad_bias = jt.code(
                 [grad_y.shape, weight.shape, weight.shape],
                 [grad_y.dtype, weight.dtype, weight.dtype],
@@ -337,6 +344,46 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                         const in2_type* mean, const in3_type* rstd,
                         const in4_type* weight, out0_type* grad_x,
                         int rows) {{
+                    if ({int(ordered)}) {{
+                        const int base = blockIdx.x * {hidden};
+                        const float mu = mean[blockIdx.x], inv = rstd[blockIdx.x];
+                        const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+                        __shared__ float partial[2][4];
+                        float a = 0.f, b = 0.f;
+                        for (int col = threadIdx.x * 4; col < {hidden}; col += 512) {{
+                            #pragma unroll
+                            for (int t = 0; t < 4; ++t) {{
+                                const int j = col + t;
+                                float dy = grad_y[base+j], w = weight[j];
+                                // Round dy*w before adding it to the first sum.
+                                a = __fadd_rn(a, __fmul_rn(dy, w));
+                                b = __fmaf_rn((dy*w)*(x[base+j]-mu), inv, b);
+                            }}
+                        }}
+                        for (int offset=16; offset; offset/=2) {{
+                            a += __shfl_down_sync(0xffffffff, a, offset);
+                            b += __shfl_down_sync(0xffffffff, b, offset);
+                        }}
+                        if (!lane) {{ partial[0][warp]=a; partial[1][warp]=b; }}
+                        __syncthreads();
+                        if (!warp) {{
+                            a = lane < 4 ? partial[0][lane] : 0.f;
+                            b = lane < 4 ? partial[1][lane] : 0.f;
+                            for (int offset=2; offset; offset/=2) {{
+                                a += __shfl_down_sync(0xffffffff, a, offset);
+                                b += __shfl_down_sync(0xffffffff, b, offset);
+                            }}
+                            if (!lane) {{ partial[0][0]=a; partial[1][0]=b; }}
+                        }}
+                        __syncthreads();
+                        const float scale = (1.f / {hidden}.f) * inv;
+                        for (int j=threadIdx.x; j<{hidden}; j+=128) {{
+                            float proj = (x[base+j]-mu)*inv*partial[1][0];
+                            float term = __fmaf_rn({hidden}.f*weight[j], grad_y[base+j], -proj);
+                            grad_x[base+j] = (term-partial[0][0])*scale;
+                        }}
+                        return;
+                    }}
                     typedef cub::BlockReduce<float, {threads}> BlockReduce;
                     __shared__ typename BlockReduce::TempStorage storage;
                     __shared__ float mean_g_shared;
@@ -395,14 +442,15 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                     // and the rows are split across threadIdx.y, so a warp's
                     // read is one contiguous transaction. Both gradients come
                     // out of a single pass over grad_y rather than two.
-                    __shared__ float shared_weight[{tile_y}][{tile_x}];
-                    __shared__ float shared_bias[{tile_y}][{tile_x}];
+                    __shared__ float shared_weight[{reduction_rows}][{tile_x}];
+                    __shared__ float shared_bias[{reduction_rows}][{tile_x}];
                     int channel = blockIdx.x * {tile_x} + threadIdx.x;
                     float local_weight = 0.0f;
                     float local_bias = 0.0f;
                     if (channel < {hidden}) {{
-                        for (int row = threadIdx.y; row < rows;
-                             row += {tile_y}) {{
+                        for (int group = threadIdx.y * {run}; group < rows;
+                             group += {reduction_rows} * {run}) {{
+                          for (int row = group; row < rows && row < group + {run}; ++row) {{
                             int index = row * {hidden} + channel;
                             float g = static_cast<float>(grad_y[index]);
                             float normalized =
@@ -418,12 +466,13 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                                 local_weight += g * normalized;
                             }}
                             local_bias += g;
+                          }}
                         }}
                     }}
                     shared_weight[threadIdx.y][threadIdx.x] = local_weight;
                     shared_bias[threadIdx.y][threadIdx.x] = local_bias;
                     __syncthreads();
-                    for (int stride = {tile_y} / 2; stride > 0; stride >>= 1) {{
+                    for (int stride = {reduction_rows} / 2; stride > 0; stride >>= 1) {{
                         if (threadIdx.y < stride) {{
                             shared_weight[threadIdx.y][threadIdx.x] +=
                                 shared_weight[threadIdx.y + stride][threadIdx.x];
@@ -441,11 +490,11 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                 }}
 
                 int rows = in0->num / {hidden};
-                layer_norm_backward_x<<<rows, {threads}>>>(
+                layer_norm_backward_x<<<rows, {x_threads}>>>(
                     in0_p, in1_p, in2_p, in3_p, in4_p, out0_p, rows);
                 layer_norm_backward_affine
                     <<<({hidden} + {tile_x} - 1) / {tile_x},
-                       dim3({tile_x}, {tile_y})>>>(
+                       dim3({tile_x}, {reduction_rows})>>>(
                     in0_p, in1_p, in2_p, in3_p, out1_p, out2_p, rows);
                 CHECK(0 == cudaGetLastError());
                 """,
