@@ -341,6 +341,8 @@ def _install_cuda(g, registry=None):
         c_mod._distributed_c10d = _types.SimpleNamespace(Reducer=type("Reducer", (), {}))
         nn_c = _types.ModuleType("torch._C._nn")
         nn_c._parse_to = _parse_to
+        if "torch.nn.functional" in _modules:
+            nn_c.linear = _modules["torch.nn.functional"].linear
         c_mod._nn = nn_c
         c_mod._functorch = functorch_c
         # Allocator tuning arrives as a settings string that the caching

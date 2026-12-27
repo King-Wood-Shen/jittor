@@ -76,3 +76,6 @@ def install(ctx):
     ctx.registry.module_map["torch.nn"] = target_nn
     if hasattr(target_nn, "functional"):
         ctx.registry.module_map["torch.nn.functional"] = target_nn.functional
+        nn_c = ctx.registry.module_map.get("torch._C._nn")
+        if nn_c is not None:
+            nn_c.linear = target_nn.functional.linear
