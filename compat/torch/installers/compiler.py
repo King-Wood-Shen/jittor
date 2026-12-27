@@ -887,6 +887,26 @@ def install(ctx):
     _dynamo.is_compiling = _api_dynamo_is_compiling
     _dynamo.is_dynamo_compiling = _api_dynamo_is_dynamo_compiling
     _dynamo.config = _DynamoConfig(recompile_limit=8)
+    def mark_static(t, index=None):
+        """Record eager specialization hints without changing tensor data."""
+        if isinstance(t, type) and issubclass(t, g.nn.Module):
+            t._dynamo_marked_static = True
+            return t
+        if not isinstance(t, g.Tensor):
+            raise TypeError("mark_static expects a tensor or a Module class")
+        if index is None:
+            index = tuple(range(t.dim()))
+        if isinstance(index, (tuple, list)):
+            for dim in index:
+                mark_static(t, dim)
+            return
+        if not isinstance(index, int):
+            raise TypeError("static dimensions must be integers")
+        if not hasattr(t, "_dynamo_static_indices"):
+            t._dynamo_static_indices = set()
+        t._dynamo_static_indices.add(index)
+
+    _dynamo.mark_static = mark_static
     _dynamo.mark_static_address = _api_dynamo_mark_static_address
     _dynamo.mark_dynamic = _api_dynamo_mark_dynamic
     _dynamo.graph_break = _api_dynamo_graph_break
