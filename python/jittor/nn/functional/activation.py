@@ -351,7 +351,7 @@ def silu(x, inplace=False):     # inplace: accepted for torch/mmcv compat, ignor
     fast = try_dispatch("nn.silu", x, inplace=inplace)
     if fast is not None:
         return fast
-    if _jittor_dtype_name(x.dtype) == "bfloat16":
+    if _jittor_dtype_name(x.dtype) in ("float16", "bfloat16"):
         # Register after framework initialization, before this guarded lookup.
         from jittor.backends.cuda.kernels.nn import silu_training_cuda
         training = try_dispatch("nn.silu.training", x, inplace=inplace)
