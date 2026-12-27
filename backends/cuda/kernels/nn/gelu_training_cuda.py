@@ -1,4 +1,4 @@
-"""CUDA BF16 training fast path for exact GELU."""
+"""CUDA FP16 and BF16 training fast path for exact GELU."""
 
 
 _gelu_training_cuda = None
@@ -7,17 +7,21 @@ _gelu_training_cuda = None
 def _install_gelu_training_cuda(jt, output_requires_grad, optional_kernel):
     """Register the kernel without adding this module to Jittor's import cycle."""
 
+    from jittor._core.dtypes import dtype_name
+
     def supports(x, approximate="none"):
         return (
             approximate == "none"
             and isinstance(x, jt.Var)
             and output_requires_grad(x)
             and x.numel() > 0
-            and x._storage_is_contiguous()
+            and (x._storage_is_contiguous() or dtype_name(x.dtype) == "float16")
         )
 
     class GeluTrainingCUDA(jt.Function):
         def execute(self, x):
+            if not x._storage_is_contiguous():
+                x = x.contiguous()
             self.x = x
             return jt.code(
                 x.shape,
@@ -64,9 +68,12 @@ def _install_gelu_training_cuda(jt, output_requires_grad, optional_kernel):
                             0.5f * (1.0f + erff(v * 0.7071067811865476f));
                         float pdf =
                             0.3989422804014327f * expf(-0.5f * v * v);
+                        // FP16 rounds the density product before adding the CDF.
+                        float slope = GELU_FP16
+                            ? cdf + __fmul_rn(v, pdf) : cdf + v * pdf;
                         grad_x[i] = out0_type(
                             static_cast<float>(grad_y[i])
-                            * (cdf + v * pdf));
+                            * slope);
                     }
                 }
                 long long n = in0->num;
@@ -74,13 +81,13 @@ def _install_gelu_training_cuda(jt, output_requires_grad, optional_kernel):
                 if (blocks > 65536) blocks = 65536;
                 gelu_backward<<<(unsigned)blocks, 256>>>(
                     in0_p, in1_p, out0_p, n);
-                """,
+                """.replace("GELU_FP16", "1" if dtype_name(x.dtype) == "float16" else "0"),
             )
 
     @optional_kernel(
         "nn.gelu.training",
         "cuda",
-        dtypes=("bfloat16",),
+        dtypes=("bfloat16", "float16"),
         supports=supports,
     )
     def gelu_training_cuda(x, approximate="none"):
