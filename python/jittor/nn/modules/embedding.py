@@ -45,6 +45,31 @@ class Embedding(jt.Module):
         if _freeze:
             self.weight = self.weight.stop_grad()
 
+    @classmethod
+    def from_pretrained(
+        cls,
+        embeddings,
+        freeze=True,
+        padding_idx=None,
+        max_norm=None,
+        norm_type=2.0,
+        scale_grad_by_freq=False,
+        sparse=False,
+    ):
+        """Wrap a matrix as a new embedding parameter sharing its storage."""
+        if embeddings.ndim != 2:
+            raise AssertionError("Embeddings parameter is expected to be 2-dimensional")
+        return cls(
+            *embeddings.shape,
+            padding_idx=padding_idx,
+            max_norm=max_norm,
+            norm_type=norm_type,
+            scale_grad_by_freq=scale_grad_by_freq,
+            sparse=sparse,
+            _weight=jt.nn.Parameter(embeddings, requires_grad=not freeze),
+            _freeze=freeze,
+        )
+
     def execute(self, x):
         return jt.nn.embedding(
             x,
