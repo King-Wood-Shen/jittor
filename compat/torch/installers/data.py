@@ -576,6 +576,87 @@ def _checkpoint(fn, *args, use_reentrant=None, preserve_rng_state=True,
                             grad_optional=jt.core._grad_optional_bf16_ready)
 
 
+def _install_checkpoint_helpers(module, torch):
+    """Public reentrant helpers used by custom autograd checkpoint functions."""
+    import contextlib
+    import typing
+    import warnings
+
+    class DefaultDeviceType:
+        _default_device_type = "cuda"
+
+        @classmethod
+        def get_device_type(cls):
+            return cls._default_device_type
+
+        @classmethod
+        def set_device_type(cls, device):
+            cls._default_device_type = device
+
+    def infer_device_type(*args):
+        devices = []
+
+        def visit(value):
+            if isinstance(value, torch.Tensor):
+                if value.device.type != "cpu":
+                    devices.append(value.device.type)
+            elif isinstance(value, (tuple, list, dict)):
+                for child in value.values() if isinstance(value, dict) else value:
+                    visit(child)
+
+        visit(args)
+        if len(set(devices)) > 1:
+            warnings.warn("Checkpoint will preserve RNG state for only one device type", stacklevel=2)
+        if "cuda" in devices:
+            return "cuda"
+        return devices[0] if devices else DefaultDeviceType.get_device_type()
+
+    def autocast_kwargs(device):
+        def snapshot(kind):
+            return dict(enabled=torch.is_autocast_enabled(kind),
+                        dtype=torch.get_autocast_dtype(kind),
+                        cache_enabled=torch.is_autocast_cache_enabled())
+        return (snapshot(device) if device in ("cpu", "cuda") else None, snapshot("cpu"))
+
+    def detach_variable(inputs):
+        if not isinstance(inputs, tuple):
+            raise RuntimeError("checkpoint detach_variable expects a tuple")
+        return tuple(x.detach().requires_grad_(x.requires_grad)
+                     if isinstance(x, torch.Tensor) else x for x in inputs)
+
+    def check_backward_validity(inputs):
+        if not any(isinstance(t, torch.Tensor) and t.requires_grad for t in inputs):
+            warnings.warn("None of the inputs have requires_grad=True. Gradients will be None",
+                          stacklevel=2)
+
+    def noop_context_fn():
+        return contextlib.nullcontext(), contextlib.nullcontext()
+
+    def checkpoint_generator(fn, preserve_rng_state=True, context_fn=noop_context_fn,
+                             determinism_check="default", debug=False, *args, **kwargs):
+        # External generator callers own the outputs. They cannot install
+        # Jittor's rematerialization guards, which must wrap the outputs.
+        if not jt.flags.no_grad:
+            raise NotImplementedError("Use checkpoint(..., use_reentrant=False) for native graph replay")
+        if debug or determinism_check != "default":
+            raise NotImplementedError("Only default checkpoint diagnostics are supported")
+        forward, _ = context_fn()
+        with forward:
+            yield
+
+    module.contextlib = contextlib
+    module.ContextManager = typing.ContextManager
+    module.DefaultDeviceType = DefaultDeviceType
+    module._infer_device_type = infer_device_type
+    module._get_device_module = lambda device: torch.device(device) if device == "meta" else getattr(torch, device)
+    module._get_autocast_kwargs = autocast_kwargs
+    module.detach_variable = detach_variable
+    module.check_backward_validity = check_backward_validity
+    module._DEFAULT_DETERMINISM_MODE = "default"
+    module.noop_context_fn = noop_context_fn
+    module._checkpoint_without_reentrant_generator = checkpoint_generator
+
+
 def _get_checkpoint_device_states(g, *args):
     """Snapshot CUDA RNG state for tensor arguments, including nested ones."""
     device_ids = []
@@ -712,6 +793,7 @@ def install(ctx):
         _modules["torch.utils.checkpoint"] = _ckpt
     else:
         _ckpt = _modules["torch.utils.checkpoint"]
+    _install_checkpoint_helpers(_ckpt, g)
     _ckpt.checkpoint = _checkpoint
     _ckpt.get_device_states = _partial_data(_get_checkpoint_device_states, g)
     _ckpt.set_device_states = _partial_data(_set_checkpoint_device_states, g)
