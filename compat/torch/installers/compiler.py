@@ -913,6 +913,35 @@ def install(ctx):
     g.fx = _fx
     # torch._dynamo: minimal importable stubs for libraries that probe or
     # decorate with Dynamo APIs. Jittor runs eagerly/JIT through its own stack.
+    # Expose logging controls even when the caller never imports the submodule.
+    _logging = _types2.ModuleType("torch._logging")
+    _logging.__path__ = []
+
+    def set_logs(*, all=None, dynamo=None, inductor=None, **artifacts):
+        import logging
+        import os
+
+        if "TORCH_LOGS" in os.environ:
+            logging.getLogger("torch").warning("TORCH_LOGS overrides set_logs")
+            return
+        levels = {"torch": all, "torch._dynamo": dynamo, "torch._inductor": inductor}
+        for name, level in levels.items():
+            if level is not None and level not in (0, 10, 20, 30, 40, 50):
+                raise ValueError(f"Invalid logging level for {name}: {level}")
+        for name, enabled in artifacts.items():
+            if name not in ("graph_breaks", "recompiles", "recompiles_verbose",
+                            "compiled_autograd_verbose", "aot_joint_graph",
+                            "aot_graphs", "perf_hints") or not isinstance(enabled, bool):
+                raise ValueError(f"Unsupported logging option: {name}")
+            levels["torch.__" + name] = logging.DEBUG if enabled else logging.NOTSET
+        for name, level in levels.items():
+            if level is not None or all is not None:
+                logging.getLogger(name).setLevel(level or logging.NOTSET)
+
+    _logging.set_logs = set_logs
+    _modules["torch._logging"] = _logging
+    g._logging = _logging
+
     _dynamo = _types2.ModuleType("torch._dynamo")
     # A package, so the submodules below and the permissive ones further down
     # can be imported rather than only read as attributes.
