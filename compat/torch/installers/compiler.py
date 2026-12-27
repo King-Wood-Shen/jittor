@@ -880,6 +880,7 @@ def install(ctx):
     # can be imported rather than only read as attributes.
     _dynamo.__path__ = []
     _dynamo.disable = _api_dynamo_disable
+    g._disable_dynamo = _dynamo.disable
     _dynamo.allow_in_graph = _api_dynamo_allow_in_graph
     _dynamo.disallow_in_graph = _api_dynamo_disallow_in_graph
     _dynamo.assume_constant_result = _api_dynamo_assume_constant_result
