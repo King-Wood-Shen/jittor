@@ -242,9 +242,13 @@ def diff(x, n=1, dim=-1, prepend=None, append=None):
     return _diff_impl(x, n=n, dim=dim, prepend=prepend, append=append)
 
 
-def square(x):
-    """Return the elementwise square of a tensor."""
-    return x * x
+def square(x, *, out=None):
+    """Return the elementwise square, optionally in a supplied tensor."""
+    result = x * x
+    if out is None:
+        return result
+    from ...native_api import _write_math_out
+    return _write_math_out(x, result, out)
 
 
 def _integer_result(dtype):

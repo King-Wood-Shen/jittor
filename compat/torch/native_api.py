@@ -40,6 +40,35 @@ _NATIVE_MODULE_NAMES = {
 }
 
 
+def _write_math_out(source, result, out):
+    """Write through a caller-owned output, including a retained view."""
+    import jittor
+    from .installers.core import can_cast
+    if not jittor.flags.no_grad and (source.requires_grad or out.requires_grad):
+        raise RuntimeError("out= operations do not support automatic differentiation")
+    if source.device != out.device:
+        raise RuntimeError("input and out must be on the same device")
+    if not can_cast(result.dtype, out.dtype):
+        raise RuntimeError("result cannot be cast to the output dtype")
+    if tuple(out.shape) != tuple(result.shape):
+        out.assign(result.cast(_dtype_name(out.dtype)))
+    else:
+        out.copy_(result)
+    return out
+
+
+def _mean_out(input, dim=None, keepdim=False, *, dtype=None, out):
+    from .types import _dtype_to_str
+    target = _dtype_name(out.dtype)
+    if dtype is not None and _dtype_to_str(dtype) != target:
+        raise RuntimeError("mean: dtype must match out dtype")
+    if not target.startswith(("float", "bfloat", "complex")):
+        raise RuntimeError("mean: out must have a floating point or complex dtype")
+    value = input if _dtype_name(input.dtype) == target else input.cast(target)
+    result = value.mean(dim=dim, keepdim=keepdim)
+    return _write_math_out(input, result, out)
+
+
 class NativeOperation:
     """An installation-independent identity for one native mathematical API."""
 
@@ -94,6 +123,8 @@ class NativeOperation:
         with tensor_frontend(context.state["Var"], device=device, like=like):
             if isinstance(implementation, type) and issubclass(implementation, context.native_backend.Function):
                 implementation = implementation()
+            if self._operation_key == "mean" and kwargs.get("out") is not None:
+                return _mean_out(*args, **kwargs)
             if promoted_integer_sqrt:
                 with jittor.flag_scope(amp_reg=1):
                     return implementation(*args, **kwargs)
