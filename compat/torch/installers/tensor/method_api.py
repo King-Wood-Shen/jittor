@@ -176,6 +176,12 @@ def _torch_setitem(self, slices, value):
     _native = _context.state["tensor_native_api"]
     _orig_setitem = _native['_orig_setitem']
     slices = _align_advanced_index(self, slices)
+    # Integer indexing removes the first dimension. Torch ignores extra
+    # leading singleton axes before broadcasting into the selected region.
+    # Keep bool masks, advanced indices and scalar writes on their own paths.
+    if type(slices) is int and isinstance(value, _NativeVar) and len(self.shape) > 1:
+        while len(value.shape) >= len(self.shape) and value.shape[0] == 1:
+            value = value.squeeze(0)
     # PyTorch promotes a no-grad destination to a differentiable non-leaf when
     # an indexed assignment consumes a grad-enabled source. Jittor otherwise
     # leaves the destination stopped, so even a differentiable replacement
