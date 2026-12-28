@@ -848,8 +848,8 @@ register_fidelity(
 )
 
 _MM_FIDELITY_DETAIL = (
-    "matches Torch 2-D matrix multiplication values for supported real tensors "
-    "but omits out, device, layout, and dtype keyword semantics"
+    "matches Torch 2-D matrix multiplication and out identity for supported real "
+    "tensors but omits device, layout, and dtype keyword semantics"
 )
 
 from .linalg import _mm_impl

@@ -189,8 +189,8 @@ def _mv_impl(input, vec, out=None):
             % (input.shape[1], vec.shape[0]))
     result = jt.matmul(input, vec)
     if out is not None:
-        out.assign(result)
-        return out
+        from ...native_api import _matrix_out
+        return _matrix_out(input, vec, result, out)
     return result
 
 
@@ -223,12 +223,12 @@ def addmm(input, mat1, mat2, *, beta=1, alpha=1):
 
 
 def _mm_impl(input, mat2, out=None):
-    # Keep the existing compatibility boundary: ``out`` is accepted for API
-    # shape compatibility but is not populated by this approximate fallback.
-    from . import (
-        jt,
-    )
-    return jt.matmul(input, mat2)
+    from . import jt
+    result = jt.matmul(input, mat2)
+    if out is not None:
+        from ...native_api import _matrix_out
+        return _matrix_out(input, mat2, result, out)
+    return result
 
 
 def mm(input, mat2, out=None):

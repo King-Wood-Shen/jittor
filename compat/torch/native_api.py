@@ -57,6 +57,23 @@ def _write_math_out(source, result, out):
     return out
 
 
+def _matrix_out(left, right, result, out):
+    """Validate both operands before writing a matrix product to its destination."""
+    import jittor
+    if not jittor.flags.no_grad and right.requires_grad:
+        raise RuntimeError("out= operations do not support automatic differentiation")
+    if _dtype_name(result.dtype) != _dtype_name(out.dtype):
+        raise RuntimeError("matrix product and out must have the same dtype")
+    return _write_math_out(left, result, out)
+
+
+def _matmul(implementation, input, other, *, out):
+    result = implementation(input, other)
+    if out is None:
+        return result
+    return _matrix_out(input, other, result, out)
+
+
 def _mean_out(input, dim=None, keepdim=False, *, dtype=None, out):
     from .types import _dtype_to_str
     target = _dtype_name(out.dtype)
@@ -123,6 +140,8 @@ class NativeOperation:
         with tensor_frontend(context.state["Var"], device=device, like=like):
             if isinstance(implementation, type) and issubclass(implementation, context.native_backend.Function):
                 implementation = implementation()
+            if self._operation_key == "matmul" and "out" in kwargs:
+                return _matmul(implementation, *args, **kwargs)
             if self._operation_key == "mean" and kwargs.get("out") is not None:
                 return _mean_out(*args, **kwargs)
             if promoted_integer_sqrt:

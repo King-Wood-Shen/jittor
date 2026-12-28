@@ -1503,6 +1503,27 @@ def _addmm_method(self, mat1, mat2, *, beta=1, alpha=1):
     return beta * self + res
 
 
+def _inplace_matrix_sum(self, matrix, other, rank, beta, alpha):
+    if self.ndim != rank or matrix.ndim != 2 or other.ndim != rank:
+        raise RuntimeError("in-place matrix sum has incompatible ranks")
+    if matrix.shape[1] != other.shape[0] or (
+            self.shape[0] != matrix.shape[0] or
+            (rank == 2 and self.shape[1] != other.shape[1])):
+        raise RuntimeError("in-place matrix sum has incompatible shapes")
+    if self.dtype != matrix.dtype or self.dtype != other.dtype:
+        raise RuntimeError("in-place matrix sum requires matching dtypes")
+    result = _addmm_method(self, matrix, other, beta=beta, alpha=alpha)
+    return _ip(self, result, preserve_storage=True)
+
+
+def _addmv_inplace(self, mat, vec, *, beta=1, alpha=1):
+    return _inplace_matrix_sum(self, mat, vec, 1, beta, alpha)
+
+
+def _addmm_inplace(self, mat1, mat2, *, beta=1, alpha=1):
+    return _inplace_matrix_sum(self, mat1, mat2, 2, beta, alpha)
+
+
 def _T(self):
     nd = self.ndim
     if nd < 2:
