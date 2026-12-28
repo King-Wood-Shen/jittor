@@ -144,11 +144,17 @@ def _opmath_scope(query):
     )
 
 
-def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False):
+def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_inference=False, math_training=False):
     """Softmax over keys, in float32 or wider."""
     query, key = _softmax_precision(query), _softmax_precision(key)
     scores = _product(query * scale, key, trans_b=True)
     scores = _attention_bias(_softmax_precision(scores), attn_mask, is_causal)
+    # Checkpoint forwards can run without gradients. Use the same FP32
+    # reduction tree when replaying them under autograd.
+    if (math_training or math_inference) and 1024 < scores.shape[-1] <= 2048:
+        result = try_dispatch("nn.math_softmax_training", scores)
+        if result is not None:
+            return result
     if math_inference:
         result = try_dispatch("nn.math_softmax_inference", scores)
         if result is not None:
@@ -243,7 +249,9 @@ class _MemoryEfficientAttention(jt.Function):
             return out.cast(query.dtype)
 
     def _probabilities(self, query, key):
-        return _attention_probabilities(query, key, self.attn_mask, self.is_causal, self.scale)
+        return _attention_probabilities(
+            query, key, self.attn_mask, self.is_causal, self.scale, math_training=self.math_only
+        )
 
     def grad(self, grad_out):
         query, key, value = self.saved

@@ -166,3 +166,30 @@ def test_wide_math_softmax_reduction_order():
         expected = np.float32(1) / np.nextafter(np.float32(1), np.float32(2))
         assert p.cpu().numpy()[0, 0] == expected
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_wide_math_training_mask_and_grad():
+    from jittor._runtime.dispatch import try_dispatch
+
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1):
+        for width in (1024, 1025, 1028, 1516, 2048, 2052):
+            x = np.full((3, width), -np.inf, dtype=np.float32)
+            x[1, [0, width - 1]] = 2
+            x[2] = np.linspace(-2, 2, width, dtype=np.float32)
+            t = jt.array(x).start_grad()
+            p = try_dispatch("nn.math_softmax_training", t)
+            if width in (1024, 1025, 2052):
+                assert p is None
+                continue
+            assert p is not None and p.is_cuda
+            g = np.linspace(-1, 1, x.size, dtype=np.float32).reshape(x.shape)
+            dx = jt.grad((p * jt.array(g)).sum(), t)
+            expected = np.zeros_like(x)
+            expected[1, [0, width - 1]] = .5
+            weights = np.exp(x[2].astype(np.float64) - 2.)
+            expected[2] = weights / weights.sum()
+            slope = expected * (g - (g * expected).sum(axis=1, keepdims=True))
+            np.testing.assert_allclose(p.numpy(), expected, atol=2e-7, rtol=2e-6)
+            np.testing.assert_allclose(dx.numpy(), slope, atol=2e-7, rtol=2e-6)
+    assert jt.core.backend_fallback_count() == initial

@@ -496,8 +496,106 @@ if (rows) {
                 centered * p)
 
 
+
+class _WideMathSoftmaxBackward(_MathSoftmaxBackward):
+    """Reduce four adjacent FP32 products per lane before the block sum."""
+
+    def execute(self, p, g):
+        self.saved = p, g
+        return jt.code(p.shape, p.dtype, [p, g], cuda_src=r"""
+__device__ float addwarp(float x) {
+ for(int delta=16;delta;delta>>=1)x=__fadd_rn(x,__shfl_xor_sync(0xffffffff,x,delta));
+ return x;
+}
+__global__ void wide_backward(const float* p,const float* g,float* dx,int N){
+ __shared__ float partial[8];
+ __shared__ float total;
+ int t=threadIdx.x;
+ int64_t base=int64_t(N)*blockIdx.x;
+ float sum=0;
+ for(int j=4*t;j<N;j+=1024){
+  for(int i=0;i<4;i++){
+   int64_t k=base+j+i;
+   sum=__fadd_rn(sum,__fmul_rn(p[k],g[k]));
+  }
+ }
+ sum=addwarp(sum);
+ if(!(t%32))partial[t/32]=sum;
+ __syncthreads();
+ if(t<32){
+  float all=addwarp(t<8?partial[t]:0);
+  if(!t)total=all;
+ }
+ __syncthreads();
+ for(int j=t;j<N;j+=256){
+  int64_t k=base+j;
+  dx[k]=__fmaf_rn(-p[k],total,__fmul_rn(p[k],g[k]));
+ }
+}
+
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    wide_backward<<<rows,256>>>(in0_p,in1_p,out0_p,width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
+
+
+class _WideMathSoftmax(jt.Function):
+    """Keep the warp forward and vectorized backward reduction orders distinct."""
+
+    def execute(self, scores):
+        self.scores = scores
+        return jt.code(scores.shape, scores.dtype, [scores], cuda_src=r"""
+__device__ float addwarp(float x) {
+ for(int delta=16;delta;delta>>=1)x=__fadd_rn(x,__shfl_xor_sync(0xffffffff,x,delta));
+ return x;
+}
+__global__ void wide_normalize(const float* x,float* p,int N) {
+ int t=threadIdx.x;
+ int64_t base=int64_t(N)*blockIdx.x;
+ float peak=-INFINITY,total=0;
+ for(int j=t;j<N;j+=32)peak=fmaxf(peak,x[base+j]);
+ for(int d=16;d;d>>=1)peak=fmaxf(peak,__shfl_xor_sync(0xffffffff,peak,d));
+ if(peak==-INFINITY)peak=0;
+ for(int j=t;j<N;j+=32){
+  float z=expf(x[base+j]-peak);
+  p[base+j]=z;
+  total=__fadd_rn(total,z);
+ }
+ total=addwarp(total);
+ for(int j=t;j<N;j+=32)p[base+j]=total==0?0:__fdiv_rn(p[base+j],total);
+}
+
+int width = in0->shape[in0->shape.size()-1];
+int64_t rows = in0->numel() / width;
+if (rows) {
+    wide_normalize<<<rows,32>>>(in0_p,out0_p,width);
+    CHECK(0 == cudaGetLastError());
+}
+""")
+
+    def grad(self, upstream):
+        return _WideMathSoftmaxBackward.apply(_WideMathSoftmax.apply(self.scores), upstream)
+
+
+def _wide_training_shape(x):
+    return (x.ndim and 1024 < x.shape[-1] <= 2048 and x.shape[-1] % 4 == 0
+            and x.numel() // x.shape[-1] <= 2147483647)
+
+
+@optional_kernel("nn.math_softmax_training", "cuda", dtypes=("float32",))
+def _math_softmax_training(scores):
+    if _wide_training_shape(scores):
+        return _WideMathSoftmax.apply(scores)
+    return None
+
+
 @optional_kernel("nn.math_softmax_backward", "cuda", dtypes=("float32",))
 def _math_softmax_backward(p, g):
+    if p.shape == g.shape and _wide_training_shape(p):
+        return _WideMathSoftmaxBackward.apply(p, g)
     if p.shape != g.shape or not p.ndim or not 32 <= p.shape[-1] <= 1024:
         return None
     return _MathSoftmaxBackward.apply(p, g)
