@@ -270,6 +270,23 @@ class _ExplicitMathAttention(_MemoryEfficientAttention):
         return _product(probabilities, value)
 
 
+class _OrderedMathHeads(jt.Function):
+    """Sum repeated FP32 attention heads in four lanes before narrowing."""
+    def execute(self, tensor, repeats):
+        self.heads = int(tensor.shape[1])
+        self.repeats = repeats
+        return tensor.repeat_interleave(repeats, dim=1)
+
+    def grad(self, grad):
+        b, _, length, width = grad.shape
+        with jt.flag_scope(amp_reg=jt.amp_flags.disabled):
+            grouped = grad.reshape((b, self.heads, self.repeats, length, width))
+            lanes = [grouped[:, :, i] for i in range(4)]
+            for i in range(4, self.repeats):
+                lanes[i - 4] = lanes[i - 4] + grouped[:, :, i]
+            return ((lanes[0] + lanes[1]) + lanes[2]) + lanes[3], None
+
+
 def _expand_heads(query, tensor, name):
     """`tensor` with each head repeated to match `query`'s head count."""
     query_heads, heads = int(query.shape[-3]), int(tensor.shape[-3])
@@ -277,7 +294,13 @@ def _expand_heads(query, tensor, name):
         return tensor
     if heads <= 0 or query_heads % heads != 0:
         raise RuntimeError("%s heads must divide query heads for GQA" % name)
-    return tensor.repeat_interleave(query_heads // heads, dim=-3)
+    repeats = query_heads // heads
+    if (repeats == 6 and len(tensor.shape) == 4
+            and os.environ.get("JITTOR_TORCH_ORDERED_HEAD_GRAD") == "1"
+            and _jittor_dtype_name(tensor.dtype) == "float32"
+            and jt.flags.use_cuda and not tensor.is_stop_grad()):
+        return _OrderedMathHeads.apply(tensor, repeats)
+    return tensor.repeat_interleave(repeats, dim=-3)
 
 
 def _shape(tensor):

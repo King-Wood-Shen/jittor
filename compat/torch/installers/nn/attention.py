@@ -379,12 +379,21 @@ def scaled_dot_product_attention(query, key, value, attn_mask=None,
         _NATIVE_LAST_FUSED[0] = None
         with _opmath_scope(query):
             q = query.float32() * (-root if factor < 0 else root)
-            k = key.float32() * root
+            # The six-way backward reduction must sum individually scaled terms.
+            scale_each_head = (
+                enable_gqa and len(key.shape) == 4
+                and int(q.shape[-3]) == 6 * int(key.shape[-3])
+                and _getenv("JITTOR_TORCH_ORDERED_HEAD_GRAD") == "1"
+                and jt.flags.use_cuda and not key.is_stop_grad()
+            )
+            k = key.float32() if scale_each_head else key.float32() * root
             v = value.float32()
             if enable_gqa:
                 # Reduce repeated head gradients in FP32 before casting back to BF16.
                 k = _expand_heads(q, k, "key")
                 v = _expand_heads(q, v, "value")
+                if scale_each_head:
+                    k = k * root
             out = _ExplicitMathAttention.forward_or_apply(
                 q, k, v, attn_mask, bool(is_causal), 1.0)
             return _compatibility_owner(jt).as_tensor(out.cast(query.dtype))
