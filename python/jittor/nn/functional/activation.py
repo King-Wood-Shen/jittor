@@ -294,7 +294,12 @@ def gelu(x, approximate='none'):
         return fast
     if approximate == 'tanh':
         _sqrt_2_over_pi = 0.7978845608028654
-        return 0.5*x*(1+jt.tanh(_sqrt_2_over_pi*(x+0.044715*(x*x*x))))
+        # Keep the cubic and tanh in opmath precision until the final cast.
+        promote = _jittor_dtype_name(x.dtype) in ("float16", "bfloat16")
+        work = x.float() if promote else x
+        inner = work + 0.044715 * (work * work * work)
+        result = (0.5 * work) * (1 + jt.tanh(_sqrt_2_over_pi * inner))
+        return result.cast(x.dtype) if promote else result
     elif approximate == 'none':
         # Keep the exact GELU kernel in the tensor's compute dtype. Dividing a
         # float32 Var by a Python float intentionally uses a float64 intermediate
