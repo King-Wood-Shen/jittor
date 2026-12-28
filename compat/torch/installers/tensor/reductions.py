@@ -206,5 +206,10 @@ def std(input, dim=None, unbiased=None, keepdim=False, keepdims=None,
     """
     from importlib import import_module as _import_module
     _owner = _import_module(__package__)
-    return _owner.var(input, dim=dim, unbiased=unbiased, keepdim=keepdim,
-               keepdims=keepdims, correction=correction, axis=axis).sqrt()
+    # Rounding variance to the input dtype before sqrt can change a
+    # reduced-precision result even when the variance itself is accurate.
+    promote = str(input.dtype).rsplit(".", 1)[-1] in ("bfloat16", "float16")
+    work = input.float() if promote else input
+    result = _owner.var(work, dim=dim, unbiased=unbiased, keepdim=keepdim,
+                        keepdims=keepdims, correction=correction, axis=axis).sqrt()
+    return result.to(dtype=input.dtype) if promote else result
