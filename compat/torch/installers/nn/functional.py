@@ -28,6 +28,57 @@ def _gumbel_softmax(logits, tau=1.0, hard=False, eps=1e-10, dim=-1):
         y = (y_hard - y).stop_grad() + y            # straight-through estimator
     return y
 
+
+def _reduce_normalization_rows(values):
+    """Fold four-component vectors with the same grouping as the FP32 norm."""
+    rows = int(values.shape[0])
+    height = 1 << (max(1, min(rows, 16)).bit_length() - 1)
+    width = min(256, 512 // height)
+    groups = 256 // width
+    tiles = values.reshape((rows, groups, width, 4))
+    lanes = tiles[:, 0]
+    for group in range(1, groups):
+        lanes = lanes + tiles[:, group]
+    partial = lanes[:, :, 0]
+    for offset in range(1, 4):
+        partial = partial + lanes[:, :, offset]
+    for shift in range(width.bit_length() - 2, -1, -1):
+        half = 1 << shift
+        partial = partial[:, :half] + partial[:, half:]
+    return partial
+
+
+class _DivideRows(jt.Function):
+    """Compute the denominator adjoint from the rounded forward quotient."""
+
+    def execute(self, numerator, denominator):
+        self.saved = numerator, denominator
+        return numerator / denominator
+
+    def grad(self, upstream):
+        numerator, denominator = self.saved
+        with jt.flag_scope(amp_reg=0):
+            quotient = numerator / denominator
+            weighted = upstream * (quotient / denominator)
+            return upstream / denominator, -_reduce_normalization_rows(weighted)
+
+
+class _ClampedRowNorm(jt.Function):
+    """Apply the L2 adjoint to the unit vector before narrowing to BF16."""
+
+    def execute(self, x, squared, eps):
+        self.saved = x, squared, eps
+        return squared.clamp_min(eps * eps).sqrt()
+
+    def grad(self, upstream):
+        x, squared, eps = self.saved
+        with jt.flag_scope(amp_reg=0):
+            denom = squared.clamp_min(eps * eps).sqrt()
+            direction = x / denom
+            active = jt.ternary(squared >= eps * eps, upstream, jt.zeros_like(upstream))
+            return direction * active, None, None
+
+
 def _normalize(input, p=2, dim=1, eps=1e-12):
     from ...amp import autocast, autocast_is_enabled, _var_device_type
     from jittor.nn.functional.vector import normalize as native_normalize
@@ -48,21 +99,10 @@ def _normalize(input, p=2, dim=1, eps=1e-12):
             # The CUDA FP32 norm uses float4 loads and a 512-thread
             # block. Independent rows share the block. A lane first folds
             # strided vectors component-wise, then sums its four components.
-            rows = int(input.shape[0])
-            height = 1 << (max(1, min(rows, 16)).bit_length() - 1)
-            width = min(256, 512 // height)
-            groups = 256 // width
-            tiles = squares.reshape((rows, groups, width, 4))
-            lanes = tiles[:, 0]
-            for group in range(1, groups):
-                lanes = lanes + tiles[:, group]
-            partial = lanes[:, :, 0]
-            for offset in range(1, 4):
-                partial = partial + lanes[:, :, offset]
-            for shift in range(width.bit_length() - 2, -1, -1):
-                half = 1 << shift
-                partial = partial[:, :half] + partial[:, half:]
-            squared = partial
+            partial = _reduce_normalization_rows(squares)
+            # Dividing after scaling the adjoint changes rounding near BF16 ties.
+            denom = _ClampedRowNorm.apply(norm_input, partial, eps)
+            return _DivideRows.apply(numerator, denom)
         else:
             squared = squares.sum(dim=dim, keepdim=True)
         # Bound the radicand before sqrt to keep its adjoint finite at zero.
