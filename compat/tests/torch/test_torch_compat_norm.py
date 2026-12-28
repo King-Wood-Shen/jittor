@@ -289,6 +289,28 @@ class TestLayerNorm(Base):
                         msg="ln dynamic rows shared source")
 
     @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
+    def test_ln_bfloat16_1280_affine_inference_dispatch(self):
+        from unittest.mock import patch
+        from jittor.backends.cuda.kernels.nn import layer_norm_cuda as kernels
+
+        rng = np.random.RandomState(1280)
+        with jt.flag_scope(use_cuda=1), jt.no_grad():
+            x, w, b = [t(rng.randn(*shape).astype("float32"), device="cuda").bfloat16()
+                       for shape in [(1, 104, 1280), (1280,), (1280,)]]
+            source = kernels._bf16_welford_affine_source
+            with patch.object(kernels, "_bf16_welford_affine_source", wraps=source) as observed:
+                y = F.layer_norm(x, (1280,), w, b, eps=1e-5)
+                observed.assert_called_once_with(1280, 1e-5)
+            self.assertEqual(y.device.type, "cuda")
+            self.assertEqual(y.dtype, x.dtype)
+            values, scale, bias, actual = jt.fetch_sync(
+                [tensor.float32() for tensor in (x, w, b, y)])
+            mean = values.mean(-1, keepdims=True)
+            variance = values.var(-1, keepdims=True)
+            expected = (values - mean) / np.sqrt(variance + 1e-5) * scale + bias
+            np.testing.assert_allclose(actual, expected, atol=0.016, rtol=0.008)
+
+    @unittest.skipIf(not _test_capability.check_accelerator('cuda', backend=jt).enabled, "No CUDA found")
     def test_ln_no_grad_cuda_bfloat16_private_opt_in(self):
         rng = np.random.RandomState(220)
         x_np = rng.randn(2, 5, 1536).astype("float32")
