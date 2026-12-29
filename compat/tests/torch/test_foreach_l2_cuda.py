@@ -22,3 +22,15 @@ def test_grouped_clipping(monkeypatch, mixed):
         assert norm.is_cuda and norm.item() == float(expected)
         assert params[0].grad[0].item() == float(np.float32(1) / expected)
         assert params[-1].grad.dtype == dtype
+
+
+def test_multi_chunk_and_tail(monkeypatch):
+    monkeypatch.setenv("JITTOR_TORCH_FOREACH_L2", "1")
+    from jittor.backends.cuda.kernels.optim.foreach_norm_cuda import foreach_l2
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        sizes = [2, 2049, 65537, 589824] + [4] * 134
+        grads = [torch.ones(n, device="cuda", dtype=torch.float32) for n in sizes]
+        norm = foreach_l2(grads)
+        assert norm.is_cuda
+        np.testing.assert_allclose(norm.item(), np.sqrt(sum(sizes)), rtol=2e-7)
+        assert foreach_l2(grads[:127]) is None
