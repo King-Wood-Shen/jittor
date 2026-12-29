@@ -50,6 +50,23 @@ class Base(unittest.TestCase):
 
 
 class TestBasicSlicing(Base):
+    def test_scalar_integer_tensor_write_through(self):
+        def check(device):
+            for dtype in (torch.int32, torch.int64):
+                base = torch.zeros((2, 5, 3), device=device)
+                row = torch.tensor(-1, dtype=dtype, device=device)
+                view = base[row]
+                view[1:3] = torch.ones((2, 3), device=device)
+                expected = np.zeros((2, 5, 3), dtype=np.float32)
+                expected[1, 1:3] = 1
+                self.ae(base.cpu().numpy(), expected)
+                # A one-element vector still selects an advanced-index copy.
+                copy = base[torch.tensor([1], dtype=dtype, device=device)]
+                copy[0] = torch.zeros((5, 3), device=device)
+                self.ae(base.cpu().numpy(), expected)
+
+        both_devices(check)
+
     def setUp(self):
         self.x1 = np.arange(10).astype("float32")
         self.x2 = np.arange(20).reshape(4, 5).astype("float32")

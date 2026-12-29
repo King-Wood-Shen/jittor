@@ -703,6 +703,11 @@ def _torch_getitem(self, slices):
     # PyTorch accepts NumPy integer/bool arrays as advanced indices.
     # Convert them before the native fast path or the dispatcher sees them.
     def normalize(index):
+        # A zero-dimensional integer tensor selects a basic view. Keeping
+        # it as an advanced index would direct nested writes into a copy.
+        if (isinstance(index, _NativeVar) and index.ndim == 0
+                and _jittor_dtype_name(index.dtype) in ("int32", "int64")):
+            return int(index.item())
         if isinstance(index, _owner.np.ndarray) and index.ndim:
             if index.dtype.kind not in ("b", "i", "u"):
                 return index
