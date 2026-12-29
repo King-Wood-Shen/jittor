@@ -218,7 +218,10 @@ def _backward_impl(self, gradient=None, retain_graph=None, create_graph=False, *
                     "Tensor.backward(gradient=...) expects a gradient with "
                     "the same shape as the tensor, got %s for a tensor of "
                     "shape %s" % (tuple(grad_var.shape), tuple(self.shape)))
-        self = (self * grad_var.cast(self.dtype)).sum()
+        # Reentrant checkpoint backward runs with grad mode disabled.
+        # The VJP seed is an internal graph edge even in that context.
+        with _owner.jt.enable_grad():
+            self = (self * grad_var.cast(self.dtype)).sum()
     # Materialize the loss's FORWARD graph before computing gradients. A custom
     # CUDA-ext Function (3DGS rasterizer / fused-ssim) writes its outputs
     # out-of-band; if the forward is left lazy, jt.grad recomputes that
