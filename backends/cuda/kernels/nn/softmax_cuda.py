@@ -506,44 +506,44 @@ class _UnalignedMathSoftmaxBackward(_MathSoftmaxBackward):
 __global__ void ordered_backward(const float* p,const float* g,float* dx,int N){
  __shared__ float partial[256];
  __shared__ float total;
- int t=threadIdx.x;
+ int t=threadIdx.x, threads=blockDim.x;
  int64_t base=int64_t(N)*blockIdx.x;
  float sum=0;
  // Scalar prefix aligns the next warp load. Vectorize only full CTA tiles.
  int shift=base%4;
- int begin=shift?256-shift:0;
+ int begin=shift?threads-shift:0;
  if(shift && t>=shift){
   int64_t k=base+t-shift;
   sum=__fmul_rn(p[k],g[k]);
  }
- int end=begin+(N-begin)/1024*1024;
- for(int j=begin+4*t;j<end;j+=1024){
+ int end=begin+(N-begin)/(4*threads)*(4*threads);
+ for(int j=begin+4*t;j<end;j+=4*threads){
   for(int i=0;i<4;i++){
    int64_t k=base+j+i;
    sum=__fadd_rn(sum,__fmul_rn(p[k],g[k]));
   }
  }
- for(int j=end+t;j<N;j+=256){
+ for(int j=end+t;j<N;j+=threads){
   int64_t k=base+j;
   sum=__fadd_rn(sum,__fmul_rn(p[k],g[k]));
  }
  partial[t]=sum;
  __syncthreads();
  // This path uses ordered sums inside each warp and across warp totals.
- if(t<8){
+ if(t<threads/32){
   float local=0;
   for(int i=0;i<32;i++)local=__fadd_rn(local,partial[32*t+i]);
-  __syncwarp(0xff);
+  __syncwarp(threads==128 ? 0x0f : 0xff);
   partial[t]=local;
  }
  __syncthreads();
  if(t==0){
   float x=0;
-  for(int i=0;i<8;i++)x=__fadd_rn(x,partial[i]);
+  for(int i=0;i<threads/32;i++)x=__fadd_rn(x,partial[i]);
   total=x;
  }
  __syncthreads();
- for(int j=t;j<N;j+=256){
+ for(int j=t;j<N;j+=threads){
   int64_t k=base+j;
   dx[k]=__fmaf_rn(-p[k],total,__fmul_rn(p[k],g[k]));
  }
@@ -551,7 +551,8 @@ __global__ void ordered_backward(const float* p,const float* g,float* dx,int N){
 int width = in0->shape[in0->shape.size()-1];
 int64_t rows = in0->numel() / width;
 if (rows) {
-    ordered_backward<<<rows,256>>>(in0_p,in1_p,out0_p,width);
+    int threads = width < 1032 ? 128 : 256;
+    ordered_backward<<<rows,threads>>>(in0_p,in1_p,out0_p,width);
     CHECK(0 == cudaGetLastError());
 }
 """)
@@ -646,7 +647,7 @@ def _wide_backward(p, g):
 
 
 def _wide_training_shape(x):
-    return (x.ndim and 1024 < x.shape[-1] <= 2048 and (x.shape[-1] % 4 == 0 or x.shape[-1] >= 1032)
+    return (x.ndim and 1024 < x.shape[-1] <= 2048
             and x.numel() // x.shape[-1] <= 2147483647)
 
 

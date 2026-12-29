@@ -173,13 +173,13 @@ def test_wide_math_training_mask_and_grad():
 
     initial = jt.core.backend_fallback_count()
     with jt.flag_scope(use_cuda=1):
-        for width in (1024, 1025, 1028, 1031, 1033, 1150, 1516, 2047, 2048, 2052):
+        for width in (1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1150, 1516, 2047, 2048, 2052):
             x = np.full((3, width), -np.inf, dtype=np.float32)
             x[1, [0, width - 1]] = 2
             x[2] = np.linspace(-2, 2, width, dtype=np.float32)
             t = jt.array(x).start_grad()
             p = try_dispatch("nn.math_softmax_training", t)
-            if width in (1024, 1025, 1031, 2052):
+            if width in (1024, 2052):
                 assert p is None
                 continue
             assert p is not None and p.is_cuda
