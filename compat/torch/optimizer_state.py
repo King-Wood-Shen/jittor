@@ -186,7 +186,14 @@ class _OptState:
         names = _NATIVE_TO_TORCH_STATE.get(kind, {})
 
         def present():
-            return {torch: pg[native][i] for native, torch in names.items()
+            # Adam updates use native buffers. Public state must support Tensor
+            # views (e.g. ZeRO narrow) without changing the optimizer's storage.
+            def expose(value):
+                if kind in ('adam', 'adamw') and type(value) is jt.Var:
+                    tensor = get_install_context(jt).state['Var']
+                    return tensor(value)
+                return value
+            return {torch: expose(pg[native][i]) for native, torch in names.items()
                     if native in pg and i < len(pg[native])}
 
         if kind in ("adam", "adamw") and "m" in pg and "values" in pg:

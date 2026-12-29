@@ -37,6 +37,26 @@ class TestOptimizerParameterRebinding:
         assert int(optimizer.state[flat]["step"]) == 2
         np.testing.assert_array_equal(old.detach().cpu().numpy(), [9., 9.])
 
+    def test_rebound_adam_state_narrow_writes_through(self, device):
+        for cls in (torch.optim.Adam, torch.optim.AdamW):
+            old = torch.tensor([9.], device=device, requires_grad=True)
+            optimizer = cls([old], lr=.01, foreach=False)
+            group = optimizer.param_groups[0]
+            group["params"] = []
+            flat = torch.tensor([1., 2., 3., 4.], device=device, requires_grad=True)
+            flat.grad = torch.tensor([.2, -.1, .3, -.7], device=device)
+            group["params"] = [flat]
+            optimizer.step()
+            for key in ("exp_avg", "exp_avg_sq"):
+                moment = optimizer.state[flat][key]
+                assert isinstance(moment, torch.Tensor) and not moment.requires_grad
+                assert moment.dtype == flat.dtype and moment.device == flat.device
+                expected = moment.cpu().numpy().copy()
+                expected[1:3] += 1.
+                moment.narrow(0, 1, 2).add_(1.)
+                np.testing.assert_array_equal(
+                    optimizer.state[flat][key].cpu().numpy(), expected)
+
     def test_reordered_parameters_preserve_their_own_moments(self, device):
         first = torch.tensor([1., 2.], device=device, requires_grad=True)
         second = torch.tensor([3., 4., 5.], device=device, requires_grad=True)
