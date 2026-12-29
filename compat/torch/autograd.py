@@ -291,7 +291,7 @@ def grad(outputs, inputs, grad_outputs=None, retain_graph=None,
     allow_unused = bool(materialize_grads) if allow_unused is None \
         else bool(allow_unused)
     with _create_graph_scope(create_graph):
-        with _backward_callbacks():
+        with _backward_callbacks(checkpoint_valid=False):
             gs = list(jt.core._grad_optional_bf16_ready(loss, ins, rg))
     missing = [i for i, value in enumerate(gs) if value is None]
     if missing and materialize_grads:
@@ -330,7 +330,7 @@ def backward(tensors, grad_tensors=None, retain_graph=None,
     for i, t in enumerate(ts):
         gt = None if gts is None else gts[i]
         t.backward(gradient=gt, retain_graph=retain_graph,
-                    create_graph=create_graph)
+                    create_graph=create_graph, inputs=inputs)
     return None
 
 
@@ -467,19 +467,29 @@ def kineto_available():
 _callback_tasks = threading.local()
 
 
+_checkpoint_valid = ContextVar("torch_checkpoint_valid", default=True)
+
+
+def _is_checkpoint_valid():
+    """Reentrant checkpointing requires an unrestricted backward traversal."""
+    return _checkpoint_valid.get()
+
+
 @contextlib.contextmanager
-def _backward_callbacks():
+def _backward_callbacks(*, checkpoint_valid=True):
     """Drain successful graph-task callbacks after gradients are published."""
     stack = getattr(_callback_tasks, "stack", None)
     if stack is None:
         stack = _callback_tasks.stack = []
     callbacks: Deque[Callable[[], None]] = deque()
     stack.append(callbacks)
+    token = _checkpoint_valid.set(_is_checkpoint_valid() and checkpoint_valid)
     try:
         yield
         while callbacks:
             callbacks.popleft()()
     finally:
+        _checkpoint_valid.reset(token)
         stack.pop()
         callbacks.clear()
 

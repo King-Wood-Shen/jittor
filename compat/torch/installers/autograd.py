@@ -16,6 +16,7 @@ def _install_autograd(g, registry=None):
     g.Tensor._execution_engine = api._Engine()
     for name in ("grad", "backward", "set_detect_anomaly", "detect_anomaly"):
         setattr(autograd, name, getattr(api, name))
+    autograd._is_checkpoint_valid = api._is_checkpoint_valid
     g.autograd = autograd
     autograd.__path__ = getattr(autograd, "__path__", [])
     from jittor.autograd import functional as native_functional

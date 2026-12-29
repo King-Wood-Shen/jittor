@@ -188,7 +188,7 @@ def _optimizer_maybe_has_fsdp_params(opt):
 
 def _backward(self, gradient=None, retain_graph=None, create_graph=False, **kw):
     from ...autograd import _backward_callbacks
-    with _backward_callbacks():
+    with _backward_callbacks(checkpoint_valid=kw.get("inputs") is None):
         return _backward_impl(self, gradient, retain_graph, create_graph, **kw)
 
 
