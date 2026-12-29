@@ -156,6 +156,15 @@ def _install_cuda(g, registry=None):
 
     cuda.device_of = _CudaDeviceOf
     cuda.is_initialized = _api_cuda_is_initialized
+
+    # Reentrant checkpointing consults this flag before saving CUDA RNG.
+    # Query on access because the backend can change after torch is imported.
+    def _cuda_getattr(name):
+        if name == "_initialized":
+            return cuda.is_initialized()
+        raise AttributeError(f"module 'torch.cuda' has no attribute {name!r}")
+
+    cuda.__getattr__ = _cuda_getattr
     cuda._is_in_bad_fork = _api_cuda__is_in_bad_fork
     # Match PyTorch's empty_cache() as a memory hint instead of a forced
     # synchronization point. TRELLIS calls it inside the inference path before
