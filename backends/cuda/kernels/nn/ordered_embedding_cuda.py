@@ -11,7 +11,7 @@ def _supports(ids, weight, padding_idx, max_norm, norm_type, scale_grad_by_freq,
             and not jt.flags.no_grad and not weight.is_stop_grad()
             and max_norm is None and not scale_grad_by_freq and not sparse
             and len(weight.shape) == 2 and weight.shape[1] > 0
-            and dtype_name(weight.dtype) == "float32" and 0 < ids.numel() <= 256
+            and dtype_name(weight.dtype) == "float32" and 0 < ids.numel() <= 512
             and dtype_name(ids.dtype) in ("int32", "int64")
             and (padding_idx is None or 0 <= padding_idx < weight.shape[0]))
 
