@@ -31,3 +31,18 @@ def test_silu_half_module_shape_change():
         grad, = torch.autograd.grad(y.float().sum(), x)
         expected, = torch.autograd.grad(ref.float().sum(), x)
         assert torch.equal(grad, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_half_silu_backward_fused_rounding():
+    # The derivative nearly cancels around x = -1.278. Rounding x*(1-s)
+    # before adding one changes each of these gradients by one half ULP.
+    x = torch.tensor([-1.31640625, -1.2783203125, -1.2783203125, -1.2880859375],
+                     dtype=torch.float16, device="cuda", requires_grad=True)
+    dy = torch.tensor([3., 5., 7., 31.], dtype=x.dtype, device=x.device)
+    expected = torch.tensor([-0.0241546630859375, 0.0001571178436279297,
+                             0.0002199411392211914, -0.0645751953125],
+                            dtype=x.dtype, device=x.device)
+    grad, = torch.autograd.grad(torch.nn.functional.silu(x), x, grad_outputs=dy)
+    assert grad.dtype == x.dtype
+    assert torch.equal(grad, expected)

@@ -10,7 +10,7 @@ __global__ static void silu_gradient(const float* input, const float* gradient,
          i < count; i += (long long)gridDim.x * blockDim.x) {
         float x = input[i], g = gradient[i];
         float s = 1.f / (1.f + expf(-x));
-        output[i] = (g * s) * (1.f + x * (1.f - s));
+        output[i] = (g * s) * SILU_FACTOR;
     }
 }
 long long count = in0->num;
@@ -20,12 +20,14 @@ CHECK(cudaGetLastError() == cudaSuccess);
 '''
 
 class _SiluGradient(jt.Function):
+    cuda_source = _SILU_GRADIENT_SOURCE.replace('SILU_FACTOR', '(1.f + x * (1.f - s))')
+
     def execute(self, value, gradient):
         self.original_inputs = value, gradient
         with jt.flag_scope(amp_reg=0):
             return jt.code(value.shape, 'float32',
                            [value.contiguous(), gradient.contiguous()],
-                           cuda_src=_SILU_GRADIENT_SOURCE)
+                           cuda_src=self.cuda_source)
 
     def grad(self, upstream):
         if upstream is None:
@@ -38,7 +40,18 @@ class _SiluGradient(jt.Function):
                       * (2.0 + value * (1.0 - 2.0 * sigmoid)))
             return upstream * gradient * second, upstream * first
 
+
+class _HalfSiluGradient(_SiluGradient):
+    # Keep the kernel declaration first so jt.code can lift it into the header.
+    # The half derivative nearly cancels at x = -1.278 and needs one rounding.
+    cuda_source = _SILU_GRADIENT_SOURCE.replace(
+        'SILU_FACTOR', '__fmaf_rn(x, 1.f - s, 1.f)'
+    ).replace('1.f / (1.f + expf(-x))', '__fdiv_rn(1.f, 1.f + expf(-x))')
+
+
 class _SiluOpmath(jt.Function):
+    gradient_op = _SiluGradient
+
     def execute(self, value):
         self.original_input = value
         # Preserve the forward expression and single outer BF16 cut.
@@ -49,7 +62,7 @@ class _SiluOpmath(jt.Function):
         if gradient is None:
             return None
         with jt.flag_scope(amp_reg=0):
-            return _SiluGradient.apply(self.original_input, gradient)
+            return self.gradient_op.apply(self.original_input, gradient)
 
 _HALF_SILU_FORWARD = r'''
 __global__ static void half_silu_forward(const float* x, float* out, long long n) {
@@ -66,6 +79,8 @@ CHECK(cudaGetLastError() == cudaSuccess);
 
 
 class _HalfSiluOpmath(_SiluOpmath):
+    gradient_op = _HalfSiluGradient
+
     def execute(self, value):
         self.original_input = value
         # Half output can differ by one ULP if the reciprocal rounds first.
