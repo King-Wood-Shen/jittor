@@ -7,7 +7,8 @@ import torch
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("rows,width", [(33, 128), (63, 256), (64, 256), (108, 768), (127, 256),
-                                         (128, 256), (255, 256), (256, 256)])
+                                         (128, 256), (255, 256), (256, 256),
+                                         (257, 256), (1024, 128), (6282, 768), (8192, 128)])
 def test_ordered_layer_norm_training(monkeypatch, rows, width):
     monkeypatch.setenv("JITTOR_TORCH_ORDERED_LAYER_NORM", "1")
     rng = np.random.default_rng(991)

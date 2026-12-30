@@ -187,7 +187,8 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
     class LayerNormCUDA(jt.Function):
         def execute(self, x, weight, bias=None):
             rows = int(x.numel()) // hidden
-            self.warp = hidden <= _WARP_ROW_LIMIT and rows >= _WARP_ROWS_MIN
+            # The fused warp backward requires bias and returns three gradients.
+            self.warp = not scale_only and hidden <= _WARP_ROW_LIMIT and rows >= _WARP_ROWS_MIN
             if scale_only:
                 from .layer_norm_cuda import _BF16_WELFORD_HEADER, _welford_prefix
                 outputs = "out0_type* y, out1_type* means, out2_type* invs"
@@ -326,8 +327,8 @@ def _layer_norm_cuda_cls(hidden, eps, scale_only=False):
                     CHECK(0 == cudaGetLastError());
                     """)
                 return grad_x, grad_weight, grad_bias
-            # The ordered CUDA path admits widths divisible by four and at most
-            # 256 rows. Each lane takes eight adjacent rows before the tree sum.
+            # Each ordered lane takes eight adjacent rows per iteration,
+            # advancing by the full tile before the tree sum.
             ordered = scale_only and os.getenv("JITTOR_TORCH_ORDERED_LAYER_NORM") == "1"
             reduction_rows = (1 if rows < 64 else 8 if rows < 128 else
                               16 if rows < 256 else 32) if ordered else tile_y
@@ -531,7 +532,8 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
         limit = 32
         if (os.getenv("JITTOR_TORCH_ORDERED_LAYER_NORM") == "1"
                 and dispatch_context(x, weight).backend == "cuda"):
-            limit = 256
+            from .layer_norm_cuda import _ORDERED_SCALE_ROWS
+            limit = _ORDERED_SCALE_ROWS
         return (normalized_shape[0] == hidden and 128 <= hidden <= 4096
                 and hidden % 4 == 0 and weight.numel() == hidden
                 and 0 < x.numel() <= limit * hidden

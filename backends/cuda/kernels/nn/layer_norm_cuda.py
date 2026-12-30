@@ -10,6 +10,10 @@ from jittor._runtime.core_api import _output_requires_grad, _stop_grad_outputs
 from jittor._runtime.dispatch import dispatch_context, native_rule, optional_kernel
 
 
+# Keep checkpointed forwards and scale-only training on the same reduction.
+_ORDERED_SCALE_ROWS = 8192
+
+
 @native_rule("layer_norm_inference")
 def _supports_layer_norm_inference(
         x, normalized_shape, weight, bias, eps, *, allow_bfloat16=False):
@@ -30,7 +34,7 @@ def _supports_layer_norm_inference(
                 and input_dtype == _jittor_dtype_name(weight.dtype) == "float32"
                 and 128 <= hidden <= 4096 and hidden % 4 == 0
                 and x.shape[-1] == hidden and weight.numel() == hidden
-                and 0 < x.numel() <= 256 * hidden
+                and 0 < x.numel() <= _ORDERED_SCALE_ROWS * hidden
                 and x._storage_is_contiguous() and weight._storage_is_contiguous()
                 and dispatch_context(x, weight).backend == "cuda"
                 and math.isfinite(float(eps)) and float(eps) > 0)
