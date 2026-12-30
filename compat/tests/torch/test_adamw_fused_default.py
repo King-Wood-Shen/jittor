@@ -34,6 +34,32 @@ def _train(fused=None, steps=4):
 @unittest.skipIf(not _test_capability.check_accelerator("cuda", backend=jt).enabled,
                  "no usable CUDA in this build")
 class TestAdamwDecayRounding(unittest.TestCase):
+    def test_explicit_fused_fp32_moments(self):
+        # Compute each multiply-add with a single FP32 rounding. These
+        # bounded FP32 inputs keep the product and sum exact in FP64.
+        def fma(a, b, c):
+            return (np.float64(a) * b.astype(np.float64) + c.astype(np.float64)).astype(np.float32)
+
+        b1, b2 = np.float32(.9), np.float32(.95)
+        rng = np.random.RandomState(123)
+        with jt.flag_scope(use_cuda=1):
+            for size in (17, 128):
+                m = np.zeros(size, np.float32)
+                v = np.zeros_like(m)
+                p = torch.nn.Parameter(torch.tensor(m, device="cuda"))
+                opt = torch.optim.AdamW([p], lr=1e-4, betas=(.9, .95), weight_decay=.1, fused=True)
+                for _ in range(5):
+                    g = rng.uniform(-1, 1, size).astype(np.float32)
+                    square = g * g
+                    m = fma(b1, m, fma(-b1, g, g))
+                    v = fma(b2, v, fma(-b2, square, square))
+                    p.grad = torch.tensor(g, device="cuda")
+                    opt.step()
+                    for name, expected in (("exp_avg", m), ("exp_avg_sq", v)):
+                        state = opt.state[p][name]
+                        self.assertTrue(state.is_cuda)
+                        np.testing.assert_array_equal(state.detach().cpu().numpy(), expected)
+
     def test_explicit_fused_and_default_decay(self):
         # These FP32 inputs distinguish subtracting the decay from applying
         # a pre-rounded multiplier. Five values also exercise the scalar tail.

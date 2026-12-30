@@ -108,8 +108,16 @@ __device__ __forceinline__ void adamw_element(const AdamwStep& s, float grad, fl
                                               float& m, float& v) {
     const float param = @if(SUBTRACT_DECAY, 1, 0)
         ? __fmaf_rn(-s.decay, p, p) : float(T(p * s.decay));
-    const float moment = s.beta1 * m + (1.f - s.beta1) * grad;
-    const float variance = s.beta2 * v + (1.f - s.beta2) * grad * grad;
+    // The explicit FP32 kernel rounds g*g before weighting it. A
+    // pre-rounded (1-beta) * g followed by another multiply loses a bit
+    // for some gradients. Keep both moment updates in fused form.
+    const float moment = @if(SUBTRACT_DECAY, 1, 0)
+        ? __fmaf_rn(s.beta1, m, __fmaf_rn(-s.beta1, grad, grad))
+        : s.beta1 * m + (1.f - s.beta1) * grad;
+    const float square = __fmul_rn(grad, grad);
+    const float variance = @if(SUBTRACT_DECAY, 1, 0)
+        ? __fmaf_rn(s.beta2, v, __fmaf_rn(-s.beta2, square, square))
+        : s.beta2 * v + (1.f - s.beta2) * grad * grad;
     m = float(T(moment));
     v = float(T(variance));
     p = param - m * s.step_size / (sqrtf(v) / s.correction + s.eps);
