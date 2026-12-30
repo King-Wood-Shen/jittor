@@ -151,7 +151,14 @@ def _attention_probabilities(query, key, attn_mask, is_causal, scale, *, math_in
     scores = _attention_bias(_softmax_precision(scores), attn_mask, is_causal)
     # Checkpoint forwards can run without gradients. Use the same FP32
     # reduction tree when replaying them under autograd.
-    if (math_training or math_inference) and 1024 < scores.shape[-1] <= 2048:
+    width = scores.shape[-1]
+    # The generic sum can put a BF16 projection on the other side of a
+    # rounding boundary. Opt in only for the CUDA math training route.
+    short_warp = (
+        math_training and 32 <= width <= 1024 and jt.flags.use_cuda
+        and os.environ.get("JITTOR_TORCH_MATH_WARP_SOFTMAX") == "1"
+    )
+    if short_warp or ((math_training or math_inference) and 1024 < width <= 2048):
         result = try_dispatch("nn.math_softmax_training", scores)
         if result is not None:
             return result

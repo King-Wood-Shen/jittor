@@ -638,7 +638,10 @@ if (rows) {
 """)
 
     def grad(self, upstream):
-        return _wide_backward(_WideMathSoftmax.apply(self.scores), upstream)
+        p = _WideMathSoftmax.apply(self.scores)
+        if p.shape[-1] <= 1024:
+            return _MathSoftmaxBackward.apply(p, upstream)
+        return _wide_backward(p, upstream)
 
 
 def _wide_backward(p, g):
@@ -653,7 +656,8 @@ def _wide_training_shape(x):
 
 @optional_kernel("nn.math_softmax_training", "cuda", dtypes=("float32",))
 def _math_softmax_training(scores):
-    if _wide_training_shape(scores):
+    if (scores.ndim and 32 <= scores.shape[-1] <= 2048
+            and scores.numel() // scores.shape[-1] <= 2147483647):
         return _WideMathSoftmax.apply(scores)
     return None
 
