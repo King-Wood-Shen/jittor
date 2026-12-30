@@ -60,6 +60,27 @@ class TestAdamwDecayRounding(unittest.TestCase):
                         self.assertTrue(state.is_cuda)
                         np.testing.assert_array_equal(state.detach().cpu().numpy(), expected)
 
+    def test_explicit_fused_fp32_second_update(self):
+        # The cosine schedule changes the learning rate at step two.
+        # Starting near zero exposes rounding in the bias correction.
+        f = np.float32
+        b1, b2 = f(.9), f(.95)
+        with jt.flag_scope(use_cuda=1):
+            p = torch.nn.Parameter(torch.tensor(np.zeros(17, dtype=f), device="cuda"))
+            opt = torch.optim.AdamW([p], lr=1e-4, betas=(.9, .95), weight_decay=.1, fused=True)
+            rng = np.random.RandomState(102)
+            for step, rate in enumerate((1e-4, 9.045084971874738e-5), 1):
+                opt.param_groups[0]["lr"] = rate
+                p.grad = torch.tensor(rng.uniform(-1, 1, 17).astype(f), device="cuda")
+                before = p.detach().cpu().numpy().copy()
+                opt.step()
+                m, v = [opt.state[p][k].detach().cpu().numpy() for k in ("exp_avg", "exp_avg_sq")]
+                decayed = (before.astype(np.float64) * (1. - float(f(rate) * f(.1)))).astype(f)
+                alpha = f(rate) / (f(1) - f(float(b1) ** step))
+                correction = np.sqrt(f(1) - f(float(b2) ** step))
+                expected = decayed - (m * alpha) / (np.sqrt(v) / correction + f(1e-8))
+                np.testing.assert_array_equal(p.detach().cpu().numpy(), expected)
+
     def test_explicit_fused_and_default_decay(self):
         # These FP32 inputs distinguish subtracting the decay from applying
         # a pre-rounded multiplier. Five values also exercise the scalar tail.
