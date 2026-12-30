@@ -16,6 +16,8 @@
 #include "core/var_holder.h"
 #include "runtime/submission_pipeline.h"
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <queue>
 
@@ -367,6 +369,10 @@ vector<VarPtr> grad(
     NodeIndex ready_rank;
     vector<bool> ordered_activation(gvars.size(), false);
     if (accumulation_order == GradAccumulationOrder::Bf16Ready) {
+        // Opt in only for compatibility backward. Native jt.grad and
+        // parameter accumulation keep their existing traversal order.
+        const char* option = std::getenv("JITTOR_TORCH_ORDERED_FP16_GRAD");
+        const bool order_half = option && std::strcmp(option, "1") == 0;
         // A parameter read can be a non-leaf cast/transpose/reshape. Preserve
         // its original merge as well: non-leaf alone does not identify an
         // activation. This guard also conservatively protects input-leaf views.
@@ -389,7 +395,7 @@ vector<VarPtr> grad(
         };
         for (size_t i=0; i<gvars.size(); ++i) {
             Var* v = gvars[i];
-            ordered_activation[i] = v->ns == ns_bfloat16
+            ordered_activation[i] = (v->ns == ns_bfloat16 || (order_half && v->ns == ns_float16))
                 && v->placement.explicit_backend
                 && v->placement.device.backend == BackendId::Cuda
                 && !leaf_view_or_cast(v);
@@ -591,16 +597,16 @@ vector<VarPtr> grad(
         }
         if (ordered_activation[i]) {
             auto& pending = contributions[i];
-            // The narrow policy concerns native BF16 contributions only.
-            // A mixed-dtype custom backward keeps its original emission order.
-            bool all_bf16 = std::all_of(pending.begin(), pending.end(),
-                [](const GradContribution& c) { return c.value.ptr->ns == ns_bfloat16; });
-            if (all_bf16)
+            // Custom backward can emit wider or mixed contributions. Only
+            // reorder a homogeneous sum in the activation's own precision.
+            const bool same_dtype = std::all_of(pending.begin(), pending.end(),
+                [var](const GradContribution& c) { return c.value.ptr->ns == var->ns; });
+            if (same_dtype)
                 std::stable_sort(pending.begin(), pending.end(),
                     [](const GradContribution& a, const GradContribution& b) {
                         return a.rank < b.rank;
                     });
-            // Keep each addition in BF16. Widening the whole sum to FP32 would
+            // Keep each addition in the activation dtype. Widening the whole sum to FP32 would
             // change the required rounding and did not reproduce the oracle.
             for (auto& contribution : pending) {
                 if (grad) grad = make_binary(grad, contribution.value, ns_add);
