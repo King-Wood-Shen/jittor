@@ -91,3 +91,29 @@ def test_strided_mean_order_cuda(monkeypatch, width, length):
         assert y.is_cuda and tuple(x.stride())[-2:] == (1, length)
         np.testing.assert_array_equal(y.cpu().numpy(), expected)
     assert jt.core.backend_fallback_count() == before
+
+
+@pytest.mark.parametrize("shape,dim", [((1, 209, 2, 256), -1), ((2, 7, 3, 128), 3)])
+def test_ordered_mean_contiguous_four_dimensions(monkeypatch, shape, dim):
+    monkeypatch.setenv("JITTOR_TORCH_ORDERED_MEAN", "1")
+    values = np.random.default_rng(248).standard_normal(shape).astype(np.float32)
+    values = np.square(values)
+    width = shape[-1]
+    rows = int(np.prod(shape[:-1]))
+    lanes = np.zeros((rows, 32, 4), dtype=np.float32)
+    for tile in values.reshape(rows, -1, 32, 4).transpose(1, 0, 2, 3):
+        lanes += tile
+    sums = lanes[:, :, 0].copy()
+    for col in range(1, 4):
+        sums += lanes[:, :, col]
+    for half in (16, 8, 4, 2, 1):
+        sums = sums[:, :half] + sums[:, half:]
+    expected = sums.reshape(shape[:-1] + (1,)) * np.float32(1 / width)
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1), torch.no_grad():
+        x = torch.tensor(values, device="cuda")
+        y = x.mean(dim, keepdim=True)
+        assert y.is_cuda and y.dtype == torch.float32
+        assert tuple(y.shape) == expected.shape
+        np.testing.assert_array_equal(y.cpu().numpy(), expected)
+    assert jt.core.backend_fallback_count() == before

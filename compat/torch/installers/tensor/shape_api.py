@@ -285,6 +285,21 @@ def _plain_reduce(name, self, *a, **k):
     orig = get_install_context(jt).state["tensor_shape_api"]["reductions"][name]
     a, k = _norm_reduce_kw(a, k)
     if (name == "mean" and jt.flags.no_grad and jt.flags.use_cuda and not a
+            and self.ndim == 4 and k in ({"dims": (-1,), "keepdims": True},
+                                         {"dims": (3,), "keepdims": True})
+            and _jittor_dtype_name(self.dtype) == "float32"
+            and self._storage_is_contiguous()):
+        from os import getenv
+        if getenv("JITTOR_TORCH_ORDERED_MEAN") == "1":
+            from jittor.backends.cuda.kernels.math.ordered_rows import mean_last_axis
+            # Adjacent leading axes can share the existing contiguous row kernel.
+            batch, length, heads, width = self.shape
+            rows = batch * length * heads
+            if 1 <= rows <= 65535 and 128 <= width <= 2048 and width % 128 == 0:
+                result = mean_last_axis(self.reshape(batch, length * heads, width))
+                if result is not None:
+                    return result.reshape(batch, length, heads, 1)
+    if (name == "mean" and jt.flags.no_grad and jt.flags.use_cuda and not a
             and self.ndim == 3 and k in ({"dims": (-1,), "keepdims": True},
                                          {"dims": (2,), "keepdims": True})
             and _jittor_dtype_name(self.dtype) == "float32"):
