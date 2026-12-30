@@ -422,7 +422,11 @@ def parameter_new(cls, data=None, requires_grad=True):
         else:
             source = data if isinstance(data, backend.Var) else backend.array(data)
             if getattr(source, "is_meta", False):
-                value = backend.core.meta_empty(source.shape, _jittor_dtype_name(source.dtype))
+                # Parameter factories honor requires_grad even under no_grad.
+                # Reactivating a stopped meta leaf would execute detach on
+                # nonexistent storage. Create the leaf in the requested mode.
+                with backend.enable_grad() if requires_grad else backend.no_grad():
+                    value = backend.core.meta_empty(source.shape, _jittor_dtype_name(source.dtype))
                 value._jittor_torch_meta = True
                 if getattr(source, "_torch_0d", False):
                     value._torch_0d = True

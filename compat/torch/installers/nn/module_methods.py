@@ -544,7 +544,32 @@ def _load_state_dict(self, state_dict, strict=True, assign=False):
         # here so a strict=False load stays quiet, exactly like torch.
         load_state = {k: v for k, v in load_state.items()
                       if str(k) not in set(unexpected)}
-    if not assign:
+    if assign:
+        # A meta checkpoint has no bytes for native update(). Torch assigns
+        # the source tensor, keeping only the destination parameter's grad flag.
+        remaining = {}
+        for key, value in load_state.items():
+            if not (isinstance(value, jt.Var) and (value._is_meta_storage or
+                    getattr(value, "_jittor_torch_meta", False))):
+                remaining[key] = value
+                continue
+            prefix, _, name = key.rpartition(".")
+            owner = _find_state_target(self, prefix) if prefix else self
+            target = _find_state_target(self, key)
+            if not isinstance(target, jt.Var):
+                remaining[key] = value
+                continue
+            if name in owner.__dict__.get("_buffer_names", ()):
+                owner.register_buffer(name, value)
+            else:
+                from torch.nn import Parameter
+                if isinstance(value, Parameter):
+                    replacement = value.requires_grad_(target.requires_grad)
+                else:
+                    replacement = Parameter(value, requires_grad=target.requires_grad)
+                owner.register_parameter(name, replacement)
+        load_state = remaining
+    else:
         # Native loading rebinds each holder. Torch's copying form preserves
         # allocations shared with flat optimizer buffers and detached aliases.
         # Pending clones/reads must observe the pre-load bytes, just as eager
