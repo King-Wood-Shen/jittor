@@ -1,5 +1,7 @@
 """Functional linear transformation."""
 
+import os
+
 import jittor as jt
 from jittor._runtime.dispatch import register_kernel, select_kernel
 from jittor.backends.cuda.kernels.cublas.lt_linear_cuda import (
@@ -52,6 +54,21 @@ def linear(x, weight, bias=None):
                 "linear: bias must match the rank-2 weight's output dimension"
             )
         return accumulator_kernel(x, weight, bias)
+    # Narrow half GEMMs may miss the Lt epilogue. Avoid rounding their
+    # product twice, without changing the public cuBLAS accumulator contract.
+    if (
+        os.environ.get("JITTOR_FP16_LINEAR_ACCUMULATOR") == "1"
+        and jt.flags.use_cuda and x.ndim == weight.ndim == 2
+        and isinstance(bias, jt.Var) and bias.ndim == 1 and 0 < weight.shape[0] <= 8
+        and bias.shape[0] == weight.shape[0]
+        and compute_dtype_name(x, weight) == "float16"
+        and all(dtype_name(t.dtype) in ("float16", "float32") for t in (x, weight, bias))
+        and (jt.flags.amp_reg or dtype_name(bias.dtype) == "float16")
+    ):
+        _check_matmul_shapes(x, weight, trans_b=True, op="linear", names=("input", "weight"))
+        with jt.flag_scope(amp_reg=0):
+            a, w, b = (t.cast("float16").float32() for t in (x, weight, bias))
+            return (jt.nn.matmul_transpose(a, w) + b).cast("float16")
     # A large training product on CUDA: its GEMMs picked by timing, and the
     # bias gradient computed by the weight gradient's where that pays.
     fast = _lt_linear_train_cuda(x, weight, bias)

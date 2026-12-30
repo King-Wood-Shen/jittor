@@ -62,6 +62,29 @@ class TestCublasMatmulAmpDtype(unittest.TestCase):
             c.sync()
         self.assertEqual(c.dtype, "float16")
 
+    def test_opt_in_narrow_half_linear_bias_rounds_once(self):
+        import os
+        from unittest.mock import patch
+        from jittor._runtime import forbid_backend_fallbacks
+        from jittor.nn.functional.linear import linear
+        with patch.dict(os.environ, {"JITTOR_FP16_LINEAR_ACCUMULATOR": "1"}):
+            with forbid_backend_fallbacks():
+                x = jt.array([[1., 2. ** -11], [1., 2. ** -11]])
+                w = jt.array([[1., 1.]])
+                b = jt.array([2. ** -12])
+                with jt.flag_scope(amp_reg=jt.amp_flags.prefer16):
+                    y = linear(x, w, b)
+                    plain = linear(x, w)
+                # The product is halfway between adjacent half values.
+                # A bias smaller than half an ulp moves it past the midpoint.
+                self.assertEqual(y.dtype, "float16")
+                np.testing.assert_array_equal(y.float32().numpy(), [[1.0009765625]] * 2)
+                np.testing.assert_array_equal(plain.float32().numpy(), [[1.]] * 2)
+                dx, dw, db = jt.grad(y.float32().sum(), [x, w, b])
+                np.testing.assert_array_equal(dx.numpy(), [[1., 1.], [1., 1.]])
+                np.testing.assert_array_equal(dw.numpy(), [[2., 2. ** -10]])
+                np.testing.assert_array_equal(db.numpy(), [2.])
+
     def test_bfloat16_operands_can_expose_the_fp32_accumulator(self):
         from jittor._runtime import forbid_backend_fallbacks
         from jittor._runtime.backend_libraries import get_library_ops
