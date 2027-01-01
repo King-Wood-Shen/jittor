@@ -626,6 +626,34 @@ def _broadcast_object_list(object_list, src=0, group=None, device=None):
     return None
 
 
+def _scatter_object_list(scatter_object_output_list, scatter_object_input_list=None,
+                         src=None, group=None, group_src=None):
+    """Route the source list by group rank using the native object collective."""
+    size = _require_supported_group(group)
+    if not isinstance(scatter_object_output_list, list) or not scatter_object_output_list:
+        raise ValueError("scatter_object_list needs a non-empty output list")
+    if src is not None and group_src is not None:
+        raise ValueError("specify only one of src and group_src")
+    if group_src is None:
+        ranks = _api_dist_get_process_group_ranks(group)
+        source = ranks.index(0 if src is None else int(src))
+    else:
+        source = int(group_src)
+    if not 0 <= source < size:
+        raise ValueError("scatter_object_list source is outside the group")
+    rank = _get_rank(group)
+    if not 0 <= rank < size:
+        raise ValueError("scatter_object_list requires a member of the group")
+    if rank == source:
+        if not isinstance(scatter_object_input_list, list) or len(scatter_object_input_list) != size:
+            raise ValueError("scatter_object_list needs one input per group rank")
+    elif scatter_object_input_list is not None:
+        raise ValueError("scatter_object_list inputs must be None on non-source ranks")
+    gathered = [None] * size
+    _native_all_gather_object(gathered, scatter_object_input_list, group)
+    scatter_object_output_list[0] = gathered[source][rank]
+
+
 def _gather_object(obj, object_gather_list=None, dst=0, group=None,
                    group_dst=None):
     size = _require_supported_group(group)
@@ -1139,6 +1167,7 @@ def _install_distributed(g, registry=None):
     dist.broadcast = _broadcast
     dist.all_gather_object = _native_all_gather_object
     dist.broadcast_object_list = _broadcast_object_list
+    dist.scatter_object_list = _scatter_object_list
     dist.gather_object = _gather_object
     dist.new_group = _new_group
 
@@ -1369,7 +1398,7 @@ def _install_distributed(g, registry=None):
          "Backend", "P2POp", "ReduceOp", "ProcessGroup", "barrier", "all_reduce",
          "all_gather", "all_gather_into_tensor", "reduce_scatter",
          "reduce_scatter_tensor", "broadcast", "all_gather_object",
-         "broadcast_object_list", "gather_object", "new_group",
+         "broadcast_object_list", "scatter_object_list", "gather_object", "new_group",
          "new_subgroups_by_enumeration", "get_global_rank", "get_process_group_ranks",
          "Store", "TCPStore", "FileStore", "PrefixStore"),
         Fidelity.APPROXIMATE,
