@@ -532,6 +532,14 @@ def _ne_operand(value, peer):
         return value
     if isinstance(peer, _NativeVar) and isinstance(
             value, (int, float, complex, _owner.np.generic)):
+        # A Python integer has no device. An enclosing factory placement
+        # must not override the int64 operand on another accelerator.
+        if (type(value) is int and _jittor_dtype_name(peer.dtype) == "int64"
+                and peer.placement_backend > 0):
+            placement = _owner.jt.core._current_tensor_placement()
+            if placement is not None and placement != (peer.placement_backend, peer.device_id):
+                g = get_install_context(_owner.jt).target_namespace
+                return g.tensor(value, dtype=peer.dtype, device=peer.device)
         from jittor._core.var import device_scope_like
         with device_scope_like(peer):
             return _owner.jt.array(value)
