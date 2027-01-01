@@ -113,7 +113,14 @@ class _CrossEntropyRows(jt.Function):
             x = x.float32()
         # An ignored or out-of-range target still has to index somewhere; its
         # weight is 0, so which column it reads does not matter.
-        safe = jt.ternary(target_weight != 0, target, jt.zeros_like(target))
+        # An enclosing frontend placement can override the device inferred
+        # by zeros_like. All three operands must follow the logits here.
+        valid = target_weight != 0
+        zero = jt.zeros_like(target)
+        if context.backend == "cuda":
+            valid = valid.to_device(context.device_id)
+            zero = zero.to_device(context.device_id)
+        safe = jt.ternary(valid, target, zero)
         # Spelled exactly as the composite did: under the Torch frontend
         # `x.max(1)` is torch's (values, indices) pair.
         statistics = _cuda_ce_row_statistics(x)
