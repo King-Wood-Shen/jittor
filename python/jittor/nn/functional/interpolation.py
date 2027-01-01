@@ -191,6 +191,29 @@ def _antialias_resize(img, size, mode, align_corners):
 
 # TODO: tf_mode to another function
 def resize(img, size, mode="nearest", align_corners=False, tf_mode=False, antialias=False):
+    if mode == "bicubic" and not antialias:
+        # Coordinate tensors belong to the image, even when its CUDA device
+        # differs from the caller's current device.
+        from jittor._core.var import device_scope_like
+        backend, device = int(img.placement_backend), int(img.device_id)
+        ambient = jt.core._current_tensor_placement()
+        if backend > 0 and device >= 0 and ambient is not None:
+            # Unlike a user-facing factory, these temporary indices cannot
+            # inherit an outer module's placement on a different device.
+            token = jt.core._set_tensor_placement(backend, device)
+            previous = jt.core._set_construction_placement(backend, device)
+            try:
+                with jt.flag_scope(device_id=device):
+                    return _resize_impl(img, size, mode, align_corners, tf_mode, antialias)
+            finally:
+                jt.core._restore_construction_placement(previous)
+                jt.core._reset_tensor_placement(token)
+        with device_scope_like(img):
+            return _resize_impl(img, size, mode, align_corners, tf_mode, antialias)
+    return _resize_impl(img, size, mode, align_corners, tf_mode, antialias)
+
+
+def _resize_impl(img, size, mode, align_corners, tf_mode, antialias):
     if img.dim() != 4:
         raise ValueError("Input shape must be `(N, C, H, W)`!")
     n, c, h, w = img.shape
