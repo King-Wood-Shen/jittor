@@ -94,6 +94,11 @@ extern int64 swap_total;
 DECLARE_FLAG(int64, cpu_mem_limit);
 DECLARE_FLAG(int64, device_mem_limit);
 
+void prepare_swap_space(Var* x, Allocator* allocator, int64 bytes, bool force);
+void transfer_swap_entry(Var* x, Allocator* previous);
+#ifdef HAS_ACCELERATOR
+bool migrate_group(Var* var, Allocator* allocator, bool to_gpu);
+#endif
 bool alloc_with_swap(Var* x, Allocator* allocator, bool force);
 void free_with_swap(Var* x);
 bool move_with_swap(Var* x, Allocator* allocator, bool force);

@@ -110,6 +110,67 @@ void swap_to_disk(Var* x, Swap& swap) {
     x->set_flag(VarFlags::_is_swapped);
 }
 
+void transfer_swap_entry(Var* x, Allocator* previous) {
+    swaps[previous].lived.erase({x->storage_span_bytes(), x->id});
+    registe_swap(x);
+}
+
+void prepare_swap_space(Var* x, Allocator* allocator, int64 bytes, bool force) {
+    auto& swap = swaps[allocator];
+    bool is_cpu = !allocator->is_cuda();
+    int64 limit = is_cpu ? cpu_mem_limit : device_mem_limit;
+    if (limit < 0) limit = 1ll<<60;
+    if (allocator->used_memory + allocator->unused_memory + bytes > limit)
+        allocator->gc();
+    if (force && allocator->used_memory + allocator->unused_memory + bytes > limit) {
+        // Both passes evict individual allocations. Moving a single live
+        // member of a view group would break aliases and release no storage.
+        auto protected_var = [](Var* var) {
+            return var->tflag == swap_timestamp || var->share_next;
+        };
+        auto iter = swap.lived.upper_bound({bytes, -1});
+        auto unused_target = allocator->unused_memory + bytes;
+        while (iter != swap.lived.end()) {
+            auto* var = iter->second;
+            iter++;
+            if (protected_var(var))
+                continue;
+            ASSERT(var->mem_ptr) << var->exist() << (void*)var << iter->first << (display_memory_info(), 1);
+            if (!is_cpu) {
+                // try move to cpu
+                if (!move_with_swap(var, cpu_allocator, false))
+                    swap_to_disk(var, swap);
+            } else
+                swap_to_disk(var, swap);
+            if (allocator->used_memory + allocator->unused_memory + bytes <= limit || allocator->unused_memory >= unused_target) break;
+        }
+        // if still no space, swap other smaller var
+        if (!(allocator->used_memory + allocator->unused_memory + bytes <= limit || allocator->unused_memory >= unused_target)) {
+            auto iter = swap.lived.end();
+            if (swap.lived.size()) iter = std::prev(iter);
+            while (iter != swap.lived.end()) {
+                auto var = iter->second;
+                iter = iter==swap.lived.begin() ? swap.lived.end() : std::prev(iter);
+                if (protected_var(var))
+                    continue;
+                ASSERT(var->mem_ptr) << x << var;
+                if (!is_cpu) {
+                    // try move to cpu
+                    if (!move_with_swap(var, cpu_allocator, false))
+                        swap_to_disk(var, swap);
+                } else
+                    swap_to_disk(var, swap);
+                allocator->gc();
+                if (allocator->used_memory + allocator->unused_memory + bytes <= limit || allocator->unused_memory >= unused_target) break;
+            }
+            if (!(allocator->used_memory + allocator->unused_memory + bytes <= limit || allocator->unused_memory >= unused_target)) {
+                display_memory_info();
+                LOGw << "unable to alloc var" << x;
+            }
+        }
+    }
+}
+
 bool alloc_with_swap(Var* x, Allocator* allocator, bool force) {
 
     auto& swap = swaps[allocator];
@@ -123,53 +184,7 @@ bool alloc_with_swap(Var* x, Allocator* allocator, bool force) {
             return true;
         }
     }
-    bool is_cpu = !allocator->is_cuda();
-    int64 limit = is_cpu ? cpu_mem_limit : device_mem_limit;
-    if (limit < 0) limit = 1ll<<60;
-    if (allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() > limit)
-        allocator->gc();
-    if (force && allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() > limit) {
-        auto iter = swap.lived.upper_bound({x->storage_span_bytes(), -1});
-        auto unused_target = allocator->unused_memory + x->storage_span_bytes();
-        while (iter != swap.lived.end()) {
-            auto* var = iter->second;
-            iter++;
-            if (var->tflag == swap_timestamp)
-                continue;
-            ASSERT(var->mem_ptr) << var->exist() << (void*)var << iter->first << (display_memory_info(), 1);
-            if (!is_cpu) {
-                // try move to cpu
-                if (!move_with_swap(var, cpu_allocator, false))
-                    swap_to_disk(var, swap);
-            } else
-                swap_to_disk(var, swap);
-            if (allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() <= limit || allocator->unused_memory >= unused_target) break;
-        }
-        // if still no space, swap other smaller var
-        if (!(allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() <= limit || allocator->unused_memory >= unused_target)) {
-            auto iter = swap.lived.end();
-            if (swap.lived.size()) iter = std::prev(iter);
-            while (iter != swap.lived.end()) {
-                auto var = iter->second;
-                iter = iter==swap.lived.begin() ? swap.lived.end() : std::prev(iter);
-                if (var->tflag == swap_timestamp)
-                    continue;
-                ASSERT(var->mem_ptr) << x << var;
-                if (!is_cpu) {
-                    // try move to cpu
-                    if (!move_with_swap(var, cpu_allocator, false))
-                        swap_to_disk(var, swap);
-                } else
-                    swap_to_disk(var, swap);
-                allocator->gc();
-                if (allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() <= limit || allocator->unused_memory >= unused_target) break;
-            }
-            if (!(allocator->used_memory + allocator->unused_memory + x->storage_span_bytes() <= limit || allocator->unused_memory >= unused_target)) {
-                display_memory_info();
-                LOGw << "unable to alloc var" << x;
-            }
-        }
-    }
+    prepare_swap_space(x, allocator, x->storage_span_bytes(), force);
     if (x->alloc(allocator)) {
         swap.lived[{x->storage_span_bytes(), x->id}] = x;
         return true;
@@ -197,8 +212,15 @@ void free_with_swap(Var* x) {
 
 bool move_with_swap(Var* x, Allocator* allocator, bool force) {
     if (allocator == x->allocator) return true;
-    // same reason as swap_to_disk: moving one member of a share group breaks
-    // the alias for the rest (see migrate_group in mem/allocator.cc)
+    #ifdef HAS_ACCELERATOR
+    // Eviction skips shared blocks. An explicit transfer must preserve all
+    // views, including aliases formed while the block was on the host.
+    if (x->share_next && x->mem_ptr) {
+        if (!force) return false;
+        CHECK(allocator->can_share()) << "swap target cannot preserve views";
+        if (migrate_group(x, allocator, allocator->is_cuda())) return true;
+    }
+    #endif
     ASSERT(!x->share_next) << "cannot move an aliased var with swap" << x;
     swap_total += x->storage_span_bytes();
     Allocation allocation(x->mem_ptr, x->allocation, x->storage_span_bytes(), x->allocator);

@@ -301,7 +301,7 @@ static void migrate_empty_var(Var* var, Allocator* allocator) {
 // word: an in-place write through either var stops being visible through the
 // other. The ring built in var.cc is what makes the group visible here; the
 // group moves into one new block that keeps every member's relative offset.
-static bool migrate_group(Var* var, Allocator* allocator, bool to_gpu) {
+bool migrate_group(Var* var, Allocator* allocator, bool to_gpu) {
     // The caller hands us a live Var; pin it for the ring walks below. Taking
     // the pin here, outside the ring lock, keeps the documented order: the
     // ring lock never waits for the graph mutation lock.
@@ -389,6 +389,10 @@ static bool migrate_group(Var* var, Allocator* allocator, bool to_gpu) {
         // GIL while it waits for the device, and a writer that holds the GIL on
         // its way out of a freed alias takes the ring lock in
         // `share_group_unlink`; holding the ring lock here is that inversion.
+        // The old allocation stays pinned while eviction or copy releases
+        // the GIL. Drop the pin on retry, success, or an exception.
+        Allocation pin(base, old_allocation, var->storage_span_bytes(), old_allocator);
+        if (save_mem) prepare_swap_space(var, allocator, total, true);
         Allocation a(allocator, total);
         backend_copy(a.ptr, allocation_device(allocator), base,
                      allocation_device(old_allocator), total);
@@ -432,7 +436,6 @@ static bool migrate_group(Var* var, Allocator* allocator, bool to_gpu) {
         if (!alive || !valid || members.size() < 2) {
             // Drop the pin and, unless the group is simply gone, let the next
             // iteration collect whatever the ring is now.
-            old_allocator->free(base, var->storage_span_bytes(), old_allocation);
             if (!alive) return false;
             if (!valid) continue;
             // Only one span is left: nothing is aliased any more.
@@ -460,8 +463,10 @@ static bool migrate_group(Var* var, Allocator* allocator, bool to_gpu) {
         }
         for (size_t i=0; i<members.size(); i++)
             old_allocator->free(base + offsets[i], members[i]->storage_span_bytes(), old_allocation);
-        // Drop the copy's pin on the old block.
-        old_allocator->free(base, var->storage_span_bytes(), old_allocation);
+        if (save_mem) {
+            for (auto* v : members) transfer_swap_entry(v, old_allocator);
+            swap_total += total;
+        }
         a.ptr = nullptr;
         return true;
     }
