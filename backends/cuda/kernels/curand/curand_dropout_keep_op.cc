@@ -21,8 +21,9 @@ CurandDropoutKeepOp::CurandDropoutKeepOp(Var* x, double dropout_probability)
       preserve_rng(rematerialization_preserves_rng()) {
     USER_CHECK(construction_target_backend(x) == BackendId::Cuda)
         << "Philox dropout mask requires CUDA placement";
-    USER_CHECK(x->dtype() == ns_float32 && x->is_contiguous())
-        << "Philox dropout mask requires contiguous float32 input";
+    USER_CHECK(x->is_contiguous() && (x->dtype() == ns_float32 ||
+               (x->dtype() == ns_float16 && x->num % 8 == 0)))
+        << "Philox dropout mask requires contiguous float32 or vectorizable float16 input";
     USER_CHECK(std::isfinite(dropout_probability) && dropout_probability > 0.0
                && dropout_probability < 1.0) << "Dropout probability must be in (0,1)";
     set_flag(OpFlags::_cpu, 0);
@@ -65,9 +66,16 @@ __global__ static void dropout_keep_kernel(uint8* keep, index_t n, float p,
             float4 random = curand_uniform4(&state);
             keep[base] = random.x < p;
             keep[base+1] = random.y < p;
-            if (VEC == 4) {
+            if (VEC >= 4) {
                 keep[base+2] = random.z < p;
                 keep[base+3] = random.w < p;
+            }
+            if (VEC == 8) {
+                const float4 next = curand_uniform4(&state);
+                keep[base+4] = next.x < p;
+                keep[base+5] = next.y < p;
+                keep[base+6] = next.z < p;
+                keep[base+7] = next.w < p;
             }
         }
     } else {
@@ -99,8 +107,15 @@ void CurandDropoutKeepOp::jit_run() {
     }
     executed = true;
     auto* keep = output->ptr<uint8>();
+    const auto address = reinterpret_cast<uintptr_t>(x->ptr<uint8>());
+    if (x->dtype() == ns_float16) {
+        USER_CHECK(address % 16 == 0 && n % 8 == 0)
+            << "FP16 dropout vector requires 16-byte alignment";
+        dropout_keep_kernel<8><<<(unsigned)grid, block>>>(keep, n, keep_probability, seed, offset);
+        checkCudaErrors(cudaGetLastError());
+        return;
+    }
     int vector = 4;
-    const auto address = reinterpret_cast<uintptr_t>(x->ptr<float>());
     while (vector > 1 && (n % vector != 0 || address % (vector*sizeof(float)) != 0))
         vector /= 2;
     if (vector == 4)

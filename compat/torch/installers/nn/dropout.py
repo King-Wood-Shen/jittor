@@ -1,5 +1,6 @@
 """Torch-owned CUDA dropout selection; native jittor.nn stays independent."""
 import math
+import os
 import struct
 
 import jittor as jt
@@ -23,7 +24,7 @@ def _float32(value):
 
 
 def dropout(input, p=0.5, training=True, inplace=False):
-    """F32 contiguous CUDA uses shared-owner Philox; other paths stay native.
+    """Use shared-owner Philox for F32 and opt-in aligned FP16 CUDA inputs.
 
     This selects a dropout protocol, not a replacement for the whole CUDA RNG
     API. Dropout spans are reserved in call order; legacy random draws retain
@@ -40,9 +41,16 @@ def dropout(input, p=0.5, training=True, inplace=False):
         return input
     context = get_install_context(jt)
     with tensor_frontend(context.state["Var"], like=input, default_placement=False):
-        if (p == 1.0 or _physical_dtype(input) != "float32"
+        dtype = _physical_dtype(input)
+        half8 = (dtype == "float16" and input.numel() % 8 == 0
+                 and os.environ.get("JITTOR_TORCH_FP16_DROPOUT_VEC8") == "1")
+        if (p == 1.0 or (dtype != "float32" and not half8)
                 or dispatch_context(input).backend != "cuda"
                 or not input._storage_is_contiguous()):
+            return native_dropout(input, p, training=training)
+        # Materialize only the opt-in half path to check the actual view address
+        # before reserving a Philox span. Unaligned views keep native behavior.
+        if half8 and int(input.device_raw_ptr) % 16:
             return native_dropout(input, p, training=training)
         # The existing device guard selects the input's real shared owner.
         # The op reserves at construction, independently of later read order.
@@ -52,6 +60,8 @@ def dropout(input, p=0.5, training=True, inplace=False):
         probability = _float32(1.0-p)
         scale = _float32(1.0/probability)
         factor = (keep.cast("float32") * scale).stop_grad()
+        if half8:
+            return (input.cast("float32") * factor).cast("float16")
         return input * factor
 
 
