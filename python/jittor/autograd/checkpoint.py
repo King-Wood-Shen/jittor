@@ -74,6 +74,15 @@ class _Rematerialize(Function):
             raise RuntimeError("checkpoint input or captured parameter was modified before backward")
         leaves = []
         for value, enabled in zip(self.capture.values, self.needs_grad):
+            # A ZeRO-3 partition is owned by the registered object. The module's
+            # fetch/release hooks run again during replay. A detached alias has
+            # neither the partition nor its lifecycle, even with the same type.
+            if (hasattr(value, "ds_id") and hasattr(value, "ds_status")
+                    and hasattr(value, "ds_tensor") and callable(getattr(value, "partition", None))
+                    and callable(getattr(value, "all_gather", None))
+                    and any(key == value.id for _, _, key in self.capture.slots)):
+                leaves.append(value)
+                continue
             # Parameter operations normally return plain frontend Tensors.
             # A functional parameter binding must retain its actual subtype,
             # without invoking a constructor or copying hooks/runtime caches.
