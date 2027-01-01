@@ -373,6 +373,16 @@ def make_tensor_type(backend):
     })
 
 
+def _detached_meta_like(value):
+    """Create an independent storage-free result for detached meta operations."""
+    backend = type(value)._frontend_backend
+    with tensor_frontend(type(value), like=value):
+        result = backend.core.meta_empty(value.shape, _jittor_dtype_name(value.dtype))
+        result._jittor_torch_meta = True
+    result.requires_grad = False
+    return result
+
+
 def clone(input, *, memory_format=None):
     """Copy Tensor storage through the native copy op, preserving gradients."""
     import jittor as backend
@@ -382,6 +392,8 @@ def clone(input, *, memory_format=None):
         raise TypeError("clone expects a tensor")
     if memory_format not in (None, "preserve_format", "contiguous_format"):
         raise NotImplementedError("clone supports preserve_format and contiguous_format")
+    if getattr(input, "_is_meta_storage", False) and not input.requires_grad:
+        return _detached_meta_like(input)
     target = compatibility_owner(backend)
     with tensor_frontend(target.Var, like=input):
         if input.placement_backend < 0 and backend.flags.use_cuda and _var_is_cpu_resident(input):

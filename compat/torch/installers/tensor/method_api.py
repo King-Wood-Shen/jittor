@@ -1960,7 +1960,20 @@ def _host_vector_powf(exponent, base):
         return result.reshape(exponent.shape).detach()
 
 
+def _detached_meta_scalar(self, other):
+    """Shape-only FP32 scalar arithmetic during lazy module construction."""
+    if (type(other) not in (float, int)
+            or not getattr(self, "_is_meta_storage", False)
+            or self.requires_grad or _jittor_dtype_name(self.dtype) != "float32"):
+        return None
+    from ...frontend import _detached_meta_like
+    return _detached_meta_like(self)
+
+
 def _tensor_rpow(self, other):
+    meta = _detached_meta_scalar(self, other)
+    if meta is not None:
+        return meta
     from jittor._runtime.environment import getenv
     if (getenv("JITTOR_TORCH_SLEEF_AVX2") == "1"
             and type(other) in (int, float) and 0 < other <= 3.4028234663852886e38
@@ -1978,6 +1991,9 @@ def _tensor_rpow(self, other):
 
 
 def _tensor_truediv(self, other):
+    meta = _detached_meta_scalar(self, other)
+    if meta is not None:
+        return meta
     result = _cuda_python_scalar_true_division(self, other)
     if result is not None:
         return result
@@ -1990,6 +2006,9 @@ def _tensor_truediv(self, other):
 
 
 def _tensor_rtruediv(self, other):
+    meta = _detached_meta_scalar(self, other)
+    if meta is not None:
+        return meta
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 7)
