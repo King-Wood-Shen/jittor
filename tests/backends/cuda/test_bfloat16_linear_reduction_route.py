@@ -174,3 +174,23 @@ def test_grad_route_respects_real_layout_device_amp_and_size(boundary):
             assert not route._supports_full_reduction_bf16_backward(x, weight, bias)
             assert route.lt_linear_cuda(x, weight, bias) is None
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_frozen_bf16_bias_input_adjoint():
+    jt, route = _route_runtime()
+    x, w, b = _route_values(dyadic=True)
+    expected = x @ w.T + b
+    dy = np.ones_like(expected)
+    with jt.flag_scope(use_cuda=1, amp_reg=0), _reduction_policy(jt, 0):
+        args = _route_tensors(jt, (x, w, b), (True, False, False))
+        assert route._supports_frozen_bf16_input_grad(*args)
+        out = route.lt_linear_cuda(*args)
+        assert out is not None
+        dx = jt.grad((out.float32() * jt.array(dy)).sum(), args[0])
+        np.testing.assert_array_equal(_route_host(out), _bf16(expected))
+        np.testing.assert_array_equal(_route_host(dx), _bf16(dy @ w))
+        for mask in ((True, True, False), (True, False, True), (False, False, False)):
+            other = _route_tensors(jt, (x, w, b), mask)
+            assert not route._supports_frozen_bf16_input_grad(*other)
+    with jt.flag_scope(use_cuda=1, amp_reg=0), _reduction_policy(jt, 2):
+        assert not route._supports_frozen_bf16_input_grad(*args)

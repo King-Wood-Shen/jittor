@@ -1126,11 +1126,27 @@ def lt_linear_biasless_cuda(x, weight):
     return _lt_linear_biasless_forward(x, weight)
 
 
+def _supports_frozen_bf16_input_grad(x, weight, bias):
+    # With frozen parameters the only adjoint is dX. Use the same fused
+    # bias epilogue as inference while retaining the active GEMM policy.
+    return (isinstance(x, jt.Var) and isinstance(weight, jt.Var)
+            and isinstance(bias, jt.Var)
+            and x.requires_grad and not weight.requires_grad and not bias.requires_grad
+            and _output_requires_grad(x, weight, bias)
+            and int(jt.flags.amp_reg) in (0, int(jt.amp_flags.prefer_bfloat16))
+            and jt.core.bf16_reduction_state() == 0
+            and all(_jittor_dtype_name(v.dtype) == "bfloat16"
+                    for v in (x, weight, bias))
+            and get_library_ops("cublas") is not None
+            and _supports(x, weight, bias, allow_grad=True))
+
+
 def lt_linear_cuda(x, weight, bias):
-    """Fused bias Linear, with a native backward in explicit BF16 full reduction."""
+    """Fused bias Linear with native adjoints for eligible BF16 inputs."""
     if _supports(x, weight, bias):
         return _lt_linear_forward(x, weight, bias)
-    if _supports_full_reduction_bf16_backward(x, weight, bias):
+    if (_supports_full_reduction_bf16_backward(x, weight, bias)
+            or _supports_frozen_bf16_input_grad(x, weight, bias)):
         return _FullReductionBf16Linear.apply(x, weight, bias)
     return None
 
