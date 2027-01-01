@@ -767,7 +767,9 @@ class Module:
         hooks[key] = (func, info)
         if prepend:
             hooks.move_to_end(key, last=False)
-        return _RemovableHandle(lambda: hooks.pop(key, None))
+        handle = _RemovableHandle(lambda: hooks.pop(key, None))
+        handle.id = key
+        return handle
 
     def _run_forward_hooks(self, hooks, args, kw, ret):
         for func, info in hooks:
