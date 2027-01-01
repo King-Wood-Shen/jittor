@@ -310,6 +310,14 @@ def _axis_reduce(name, self, *a, **k):
 
 
 def _method_mean(self, *a, **k):
+    from os import getenv
+    if (not a and not k and self.ndim == 1 and jt.flags.no_grad
+            and getenv("JITTOR_TORCH_ORDERED_VECTOR_MEAN") == "1"
+            and self.is_cuda and not self.requires_grad and self._storage_is_contiguous()
+            and _jittor_dtype_name(self.dtype) == "float32"
+            and 0 < self.numel() <= 512 * 8192 and self.numel() % 4 == 0):
+        from jittor.backends.cuda.kernels.math.vector_mean import vector_mean
+        return vector_mean(self)
     return _plain_reduce('mean', self, *a, **k)
 
 

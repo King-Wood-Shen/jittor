@@ -453,6 +453,17 @@ def _wrap_constructors(g):
 
 
 def _linspace_adapter(original, *args, dtype=None, **kwargs):
+    from os import getenv
+    if (getenv("JITTOR_TORCH_SYMMETRIC_LINSPACE") == "1" and not kwargs
+            and len(args) == 3 and type(args[2]) is int and 2 <= args[2] <= 65536
+            and all(type(x) in (int, float) for x in args[:2])
+            and dtype is not None and _jittor_dtype_name(dtype) == "float32"):
+        start, end, count = args
+        step = float((np.float32(end) - np.float32(start)) / np.float32(count - 1))
+        index = jt.index((count,))[0]
+        # Anchor the upper half at the requested endpoint.
+        return jt.where(index < count // 2, index * step + float(start),
+                        (index - (count - 1)) * step + float(end)).stop_grad()
     # torch.linspace(start, end, steps): mmdet (DETR reference points) passes
     # tensor/float scalars for start/end and a tensor for steps; jittor needs
     # python float start/end and an int steps.
