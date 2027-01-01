@@ -978,7 +978,7 @@ def _make_ast_source(ASTSource, jitfn, signature, constants):
                  keyword names drifted again across 3.3/3.4, so we probe a few
                  conservative call forms and use the first that constructs.
 
-    We never assert divisibility / eq-1 specializations (empty attrs) so the
+    The default path omits divisibility and eq-1 specializations so the
     compiled kernel matches the conservative arg-passing the jittor launcher
     does (all pointers treated as un-aligned, all ints as generic).
     """
@@ -1010,7 +1010,20 @@ def _make_ast_source(ASTSource, jitfn, signature, constants):
             type(last).__name__ if last else "?", last))
 
 
-def _compile(jitfn, signature, constants, options=None, device=0):
+def _aligned_slots(jitfn, runtime_vals, cvals):
+    """Translate packed launch addresses to full signature indices."""
+    params = {p.name: (i, p) for i, p in enumerate(jitfn.params)}
+    slots = []
+    for (name, kind, _), value in zip(runtime_vals, cvals):
+        if not kind.startswith("*") or not value.value or value.value % 16:
+            continue
+        index, param = params[name]
+        if not param.do_not_specialize and not param.do_not_specialize_on_alignment:
+            slots.append(index)
+    return tuple(sorted(slots))
+
+
+def _compile(jitfn, signature, constants, options=None, device=0, aligned=()):
     """Compile (cached) and return a dict with cubin/name/launch metadata.
 
     ``options`` is an optional dict of launch options forwarded to triton
@@ -1033,6 +1046,8 @@ def _compile(jitfn, signature, constants, options=None, device=0):
     opt_items = tuple(sorted((options or {}).items()))
     key = (id(jitfn), tuple(sorted(signature.items())),
            tuple(sorted(constants.items())), opt_items, drv.arch)
+    if aligned:
+        key += (aligned,)
     cached = _COMPILE_CACHE.get(key)
     if cached is not None:
         return cached
@@ -1044,7 +1059,12 @@ def _compile(jitfn, signature, constants, options=None, device=0):
         from triton.backends.compiler import GPUTarget
         target = GPUTarget("cuda", drv.arch, 32)
         try:
-            src = _make_ast_source(ASTSource, jitfn, signature, constants)
+            if aligned:
+                from triton.backends.compiler import BaseBackend
+                attrs = {(i,): BaseBackend.parse_attr("D") for i in aligned}
+                src = ASTSource(jitfn, signature, constants, attrs=attrs)
+            else:
+                src = _make_ast_source(ASTSource, jitfn, signature, constants)
             compiled = triton.compile(src, target=target,
                                       options=dict(options) if options else None)
         except Exception as e:
@@ -1483,6 +1503,23 @@ def _run(jitfn, args, kwargs, grid):
             cv = _pack_scalar(sig, val)
         keepalive.append(cv)
         cvals.append(cv)
+
+    # A guard copy can change alignment. Only specialize after the final
+    # launch pointers are known, before appending compiler scratch slots.
+    if (os.environ.get("JT_TRITON_POINTER_ALIGNMENT") == "1"
+            and real_triton().__version__ == "3.6.0"):
+        try:
+            aligned = _aligned_slots(jitfn, runtime_vals, cvals)
+            if aligned:
+                selected = _compile(jitfn, signature, constants, options,
+                                    device=_launch_dev, aligned=aligned)
+                if selected["num_warps"] != info["num_warps"]:
+                    raise JittorTritonError("pointer specialization changed grid metadata")
+                info = selected
+        except Exception:
+            for _, base, _, capacity in bounced:
+                drv.guard_release(base, capacity)
+            raise
 
     # Scratch pointers go AFTER the declared arguments, global first then profile
     # -- triton's own launcher appends them there ("Add scratch objects" in the

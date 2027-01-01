@@ -410,6 +410,24 @@ class TestTritonBackend(unittest.TestCase):
         self.ac(Y.numpy(), ref, atol=1e-3, rtol=1e-3, msg="layernorm")
 
 
+class TestLaunchAlignment(unittest.TestCase):
+    def test_packed_addresses_and_opt_out(self):
+        from jittor.compat.triton import backend as bridge
+
+        names = ('stride', 'x', 'y', 'z', 'null', 'count', 'w')
+        fn = types.SimpleNamespace(params=[
+            types.SimpleNamespace(name=name, do_not_specialize=name == 'y',
+                                  do_not_specialize_on_alignment=name == 'z')
+            for name in names])
+        # stride is constexpr and absent from the packed launch.
+        runtime = [(name, 'i32' if name == 'count' else '*bf16', None)
+                   for name in names[1:]]
+        args = [ctypes.c_uint64(n) for n in (18, 32, 48, 0, 64, 80)]
+        self.assertEqual(bridge._aligned_slots(fn, runtime, args), (6,))
+        args[0] = ctypes.c_uint64(96)  # final guard address
+        self.assertEqual(bridge._aligned_slots(fn, runtime, args), (1, 6))
+
+
 class TestOptionalPointerPacking(unittest.TestCase):
     """Run actual binding/cache/packing code with a compiler and driver recorder."""
 
