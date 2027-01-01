@@ -78,6 +78,11 @@ def _reduce_norm_group(value, how, group):
     return getattr(gathered, how)()
 
 
+# Keep the single-reduction fast path for small groups. A flat FP32
+# workspace alone costs 2.35 GiB for a 631M-parameter vision encoder.
+_FLAT_NORM_LIMIT_BYTES = 64 << 20
+
+
 def _get_total_norm_device(grads, norm_type=2.0, error_if_nonfinite=False,
                            shard_reduce=False):
     """Compute the total norm for a list of gradient Vars on device.
@@ -140,6 +145,21 @@ def _get_total_norm_device(grads, norm_type=2.0, error_if_nonfinite=False,
             x = g.abs() if "complex" in _jittor_dtype_name(g.dtype) else g
             nonempty.append((_across((x != 0).sum(), "max") != 0).reshape((1,)))
         total = jt.concat(nonempty).sum().cast(acc_dtype)
+    elif (p == 2.0 and len(grads) > 1
+          and sum(int(g.numel()) for g in grads)
+          > _FLAT_NORM_LIMIT_BYTES // (8 if acc_dtype == "float64" else 4)):
+        # Reduce each parameter before joining results. Only one scalar per
+        # nonempty gradient enters concat. Apply the distributed reduction
+        # once, before taking the root, exactly as for a flat gradient.
+        squares = []
+        for grad in grads:
+            if not int(grad.numel()):
+                continue
+            value = grad.abs() if "complex" in _jittor_dtype_name(grad.dtype) else grad
+            value = value.cast(acc_dtype)
+            squares.append((value * value).sum().reshape((1,)))
+        local = jt.concat(squares).sum() if len(squares) > 1 else squares[0].sum()
+        total = jt.sqrt(_across(local, "sum"))
     else:
         parts = []
         for g in grads:
@@ -201,7 +221,8 @@ def _clip_grad_norm_device(grads, max_norm, norm_type=2.0,
     A per-gradient reduction is mathematically equivalent for finite p-norms,
     but it creates one small CUDA reduction per parameter tensor. Transformers
     commonly have hundreds of tensors, making those launches much more costly
-    than the single flat reduction used here. The device coefficient removes
+    than a single flat reduction. Large L2 groups trade those launches for
+    a smaller temporary footprint. The device coefficient removes
     the per-step D2H sync previously caused by ``total.item()``.
     """
     grads = [g for g in grads if isinstance(g, jt.Var)]

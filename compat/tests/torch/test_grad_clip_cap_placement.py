@@ -46,3 +46,32 @@ def test_clip_cap_follows_cuda3_with_ambient_cuda0():
             np.concatenate(grad_np),
             np.array([3.0, 4.0, 0.0, -3.0]) / np.sqrt(34.0), rtol=2e-5)
         assert jt.core.backend_fallback_count() == before
+
+
+def test_large_l2_only_concatenates_scalar_partials_cuda(monkeypatch):
+    import jittor as jt
+    import torch
+    import importlib
+    grad_api = importlib.import_module("jittor.compat.torch.grad")
+    if not jt.compiler.has_cuda or torch.cuda.device_count() < 1:
+        pytest.skip("CUDA device required")
+    monkeypatch.setattr(grad_api, "_FLAT_NORM_LIMIT_BYTES", 12)
+    concat = jt.concat
+    sizes = []
+
+    def observe(values, *args, **kwargs):
+        sizes.append([int(v.numel()) for v in values])
+        return concat(values, *args, **kwargs)
+
+    with jt.flag_scope(use_cuda=1), torch.cuda.device(0):
+        grads = [jt.array(np.asarray(v, dtype="float32")).to_device(0)
+                 for v in ([3., 0.], [0., -4.])]
+        before = jt.core.backend_fallback_count()
+        with monkeypatch.context() as scope:
+            scope.setattr(jt, "concat", observe)
+            total = grad_api._clip_grad_norm_device(grads, 1.0)
+        assert sizes == [[1, 1]]
+        norm, a, b = jt.fetch_sync([total] + grads)
+        np.testing.assert_allclose(norm, 5., rtol=1e-6)
+        np.testing.assert_allclose(np.concatenate([a, b]), [.6, 0., 0., -.8], rtol=2e-6)
+        assert jt.core.backend_fallback_count() == before
