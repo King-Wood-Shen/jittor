@@ -259,6 +259,30 @@ class TestConcatOffTheAmbientDevice(unittest.TestCase):
             raise unittest.SkipTest("needs two visible CUDA devices")
 
     @jt.flag_scope(use_cuda=1)
+    def test_concat_inside_other_explicit_placement(self):
+        from jittor.ops.concatenation import _concat_direct
+        jt.flags.device_id = 0
+        data = np.arange(12, dtype=np.float32).reshape(2, 6)
+        with_device_one = jt.core._set_construction_placement(1, 1)
+        try:
+            x = jt.array(data)
+        finally:
+            jt.core._restore_construction_placement(with_device_one)
+        self.assertEqual(int(x.device_id), 1)
+        token = jt.core._set_tensor_placement(1, 0)
+        previous = jt.core._set_construction_placement(1, 0)
+        try:
+            y = _concat_direct([x, x], 1, x.dtype)
+            self.assertEqual(int(y.device_id), 1)
+            self.assertEqual(jt.core._current_tensor_placement(), (1, 0))
+            self.assertEqual(int(jt.empty([1]).device_id), 0)
+            self.assertEqual(int(jt.current_device()), 0)
+        finally:
+            jt.core._restore_construction_placement(previous)
+            jt.core._reset_tensor_placement(token)
+        np.testing.assert_array_equal(y.numpy(), np.concatenate([data, data], axis=1))
+
+    @jt.flag_scope(use_cuda=1)
     def test_concat_lands_on_the_inputs_device(self):
         jt.flags.device_id = 0
         try:
