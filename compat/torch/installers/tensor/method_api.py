@@ -533,7 +533,9 @@ def _ne_operand(value, peer):
     if isinstance(peer, _NativeVar) and isinstance(
             value, (int, float, complex, _owner.np.generic)):
         from jittor._core.var import device_scope_like
-        with device_scope_like(peer):
+        # A scalar literal belongs to the tensor operand even inside a
+        # module whose default placement is on another GPU.
+        with device_scope_like(peer), _new_scope(peer, None):
             return _owner.jt.array(value)
     return _owner.jt.array(value)
 
