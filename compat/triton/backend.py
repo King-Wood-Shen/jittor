@@ -1010,7 +1010,22 @@ def _make_ast_source(ASTSource, jitfn, signature, constants):
             type(last).__name__ if last else "?", last))
 
 
-def _compile(jitfn, signature, constants, options=None, device=0):
+def _aligned_slots(jitfn, runtime_vals, cvals):
+    """Use the actual ABI values, including substituted guard buffers."""
+    packed = {name: (kind, cv) for (name, kind, _), cv in zip(runtime_vals, cvals)}
+    slots = []
+    for index, param in enumerate(jitfn.params):
+        if (param.name not in packed or getattr(param, "do_not_specialize", False)
+                or getattr(param, "do_not_specialize_on_alignment", False)):
+            continue
+        kind, cv = packed[param.name]
+        if kind.startswith("*") or kind in ("i32", "i64"):
+            if cv.value and cv.value % 16 == 0:
+                slots.append(index)
+    return tuple(slots)
+
+
+def _compile(jitfn, signature, constants, options=None, device=0, aligned=()):
     """Compile (cached) and return a dict with cubin/name/launch metadata.
 
     ``options`` is an optional dict of launch options forwarded to triton
@@ -1032,7 +1047,7 @@ def _compile(jitfn, signature, constants, options=None, device=0):
     drv = _Driver.get(device)
     opt_items = tuple(sorted((options or {}).items()))
     key = (id(jitfn), tuple(sorted(signature.items())),
-           tuple(sorted(constants.items())), opt_items, drv.arch)
+           tuple(sorted(constants.items())), opt_items, drv.arch, aligned)
     cached = _COMPILE_CACHE.get(key)
     if cached is not None:
         return cached
@@ -1044,7 +1059,11 @@ def _compile(jitfn, signature, constants, options=None, device=0):
         from triton.backends.compiler import GPUTarget
         target = GPUTarget("cuda", drv.arch, 32)
         try:
-            src = _make_ast_source(ASTSource, jitfn, signature, constants)
+            if aligned:
+                attrs = {(index,): [["tt.divisibility", 16]] for index in aligned}
+                src = ASTSource(jitfn, signature, constants, attrs)
+            else:
+                src = _make_ast_source(ASTSource, jitfn, signature, constants)
             compiled = triton.compile(src, target=target,
                                       options=dict(options) if options else None)
         except Exception as e:
@@ -1349,7 +1368,12 @@ def _run(jitfn, args, kwargs, grid):
             "torch-shim tensor) to launch on." % kname)
 
     # ASTSource needs the JITFunction itself (it reads .cache_key), not fn.
-    info = _compile(jitfn, signature, constants, options, device=_launch_dev)
+    # Callable grids need the compiled warp count before argument packing.
+    # Keep their original route and the descriptor ABI used by older Triton.
+    defer_compile = (_truthy_env("JT_TRITON_SPECIALIZE_ALIGNMENT")
+                     and not callable(grid)
+                     and getattr(real_triton(), "__version__", "").startswith("3.7."))
+    info = None if defer_compile else _compile(jitfn, signature, constants, options, device=_launch_dev)
 
     if os.environ.get("JT_TRITON_DEBUG"):
         import sys as _sys
@@ -1366,9 +1390,6 @@ def _run(jitfn, args, kwargs, grid):
         print("  runtime_vals order: %r" % [
             (n, s, ("TENSOR%s" % (tuple(getattr(v, "shape", ())),)) if _is_tensor(v) else v)
             for (n, s, v) in runtime_vals], file=_sys.stderr)
-        print("  compiled name=%s n_ptx_params=%d num_warps=%d shared=%d scratch=%d" % (
-            info["name"], info["n_ptx_params"], info["num_warps"], info["shared"],
-            info["scratch"]), file=_sys.stderr)
 
     _stats_t0 = time.perf_counter() if _stats_on() else 0.0
     # -- resolve grid (tuple or callable(meta)) ----------------------------- #
@@ -1483,6 +1504,22 @@ def _run(jitfn, args, kwargs, grid):
             cv = _pack_scalar(sig, val)
         keepalive.append(cv)
         cvals.append(cv)
+
+    if defer_compile:
+        try:
+            aligned = _aligned_slots(jitfn, runtime_vals, cvals)
+            info = _compile(jitfn, signature, constants, options, device=_launch_dev, aligned=aligned)
+        except BaseException:
+            if bounced:
+                drv.synchronize()
+                for _, base, _, capacity in bounced:
+                    drv.guard_release(base, capacity)
+            raise
+    if os.environ.get("JT_TRITON_DEBUG"):
+        import sys as _sys
+        print("  compiled name=%s n_ptx_params=%d num_warps=%d shared=%d scratch=%d" % (
+            info["name"], info["n_ptx_params"], info["num_warps"], info["shared"],
+            info["scratch"]), file=_sys.stderr)
 
     # Scratch pointers go AFTER the declared arguments, global first then profile
     # -- triton's own launcher appends them there ("Add scratch objects" in the

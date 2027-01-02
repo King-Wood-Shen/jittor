@@ -437,6 +437,7 @@ class TestOptionalPointerPacking(unittest.TestCase):
         class ASTSource:
             def __init__(self, fn, signature, constants, attrs=None):
                 self.signature, self.constants = dict(signature), dict(constants)
+                self.attrs = attrs or {}
 
         def compile_source(source, target, options=None):
             name = "optional_fixture_%d" % len(compiled)
@@ -521,6 +522,22 @@ class TestOptionalPointerPacking(unittest.TestCase):
             bridge._run(kernel, (src, None, 3, out, 8, 7), {"BLOCK": 64}, (1,))
             self.assertEqual(len(compiled), 4)
             self.assertIsNone(launches[-1][0].constants["tail"])
+
+            # Alternate effective addresses while retaining the same signature.
+            # The omitted arguments must not renumber slot 4 (n).
+            bridge.real_triton().__version__ = "3.7.1"
+            stack.enter_context(mock.patch.dict(os.environ, {"JT_TRITON_SPECIALIZE_ALIGNMENT": "1"}))
+            kernel.params[3].do_not_specialize_on_alignment = True
+            kernel.params[5].do_not_specialize = True
+            for pointer in (0x1000, 0x1004, 0x1010, 0x1004):
+                bridge._run(kernel, (Tensor(pointer), None, 3, out, 16, 32), {"BLOCK": 64}, (1,))
+                expected = {(4,): [["tt.divisibility", 16]]}
+                if pointer % 16 == 0:
+                    expected[(0,)] = [["tt.divisibility", 16]]
+                self.assertEqual(launches[-1][0].attrs, expected)
+            self.assertEqual(len(compiled), 6)
+            self.assertIs(launches[-4][0], launches[-2][0])
+            self.assertIs(launches[-3][0], launches[-1][0])
 
     def test_inconsistent_runtime_and_constant_signature_is_rejected(self):
         from jittor.compat.triton import backend as bridge
