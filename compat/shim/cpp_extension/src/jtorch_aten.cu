@@ -654,6 +654,10 @@ Tensor tensor_from_pyvar(void* obj) {
     bool collect_stats = torch_ext_stats_enabled();
     long long nbytes = (collect_stats && borrowed.defined()) ? (long long)borrowed.numel() * borrowed.element_size() : 0;
     stat_add_if(collect_stats, torch_ext_stats().input_total);
+    if (pyvar_flag(obj, "_jittor_torch_ext_cpu_storage_borrow")) {
+        TORCH_CHECK(borrowed.is_cpu(), "Native storage borrowing requires a CPU tensor");
+        return borrowed;
+    }
     if (pyvar_force_cpu(obj) && borrowed.defined()) {
         stat_add_if(collect_stats, torch_ext_stats().force_cpu_count);
         stat_add_if(collect_stats, torch_ext_stats().force_cpu_bytes, nbytes);
