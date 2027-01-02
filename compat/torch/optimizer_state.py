@@ -123,6 +123,9 @@ class _OptState:
                 if self.get(p, marker) is not marker:
                     yield p
     def _reset_slot(self, pg, i):
+        pending = getattr(self._opt, "_torch_pending_state", None)
+        if pending is not None:
+            pending.pop(id(pg["params"][i]), None)
         steps = _param_steps(pg)
         if "_adagrad_steps" in pg:
             steps[i].update(_adagrad_step_tensor(0))
@@ -181,8 +184,11 @@ class _OptState:
         if kind == "adagrad":
             return _ParamState(self, param, {
                 "sum": pg["values"][i], "step": steps[i]})
+        pending = getattr(self._opt, "_torch_pending_state", None)
         if int(steps[i]) <= 0:
-            return default
+            return default if pending is None else pending.get(id(param), default)
+        if pending is not None:
+            pending.pop(id(param), None)
         names = _NATIVE_TO_TORCH_STATE.get(kind, {})
 
         def present():
@@ -208,7 +214,16 @@ class _OptState:
     def __getitem__(self, param):
         r = self.get(param, None)
         if r is None:
-            raise KeyError(param)
+            pg, i = self._find(param)
+            if (pg is None or _torch_optimizer_kind(self._opt) not in ("adam", "adamw")
+                    or int(_param_steps(pg)[i]) != 0):
+                raise KeyError(param)
+            # Indexing an owned but unstepped Adam parameter materializes
+            # an empty mapping. Merely calling get() must not create one.
+            if not hasattr(self._opt, "_torch_pending_state"):
+                self._opt._torch_pending_state = {}
+            r = _ParamState(self, param, {})
+            self._opt._torch_pending_state[id(param)] = r
         return r
     def __setitem__(self, param, d):
         pg, i = self._find(param)
