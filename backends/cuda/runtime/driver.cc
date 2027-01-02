@@ -535,6 +535,10 @@ void copy(void* dst, Device target, const void* src, Device source, size_t size,
             if (source.index != device) accelerator_peer(source.index, device);
             auto stream = backend_stream(target, BackendStreamKind::Copy);
             backend_side_stream_wait_default(BackendStreamKind::Copy, device, source.index);
+            // The allocator can reuse a block still being written on the
+            // destination compute stream. Order that use before the copy too.
+            if (source.index != device)
+                backend_side_stream_wait_default(BackendStreamKind::Copy, device, device);
             copy_async(dst, target, src, source, size, stream);
             backend_default_stream_wait_side(BackendStreamKind::Copy, device, device);
             if (source.index != device)

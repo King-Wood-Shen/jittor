@@ -114,6 +114,26 @@ class TestDeviceCopy(_DeviceCase):
         # and the copy is a real value on the far side, not a view
         np.testing.assert_array_equal((x1 * 2).numpy(), a * 2)
 
+    def test_peer_copy_orders_both_compute_streams(self):
+        # Staged peer transfers can hide missing ordering through implicit
+        # synchronization. Verify the copy stream dependencies as well as
+        # the values, including a small shifted label view in each direction.
+        values = np.arange(16, dtype=np.int64)
+        x = jt.array(values - 1) + 1
+        x.sync()
+        for target in (1, 0):
+            x = x[1:]
+            x.sync()
+            values = values[1:]
+            before = jt.core._cuda_stream_dependency_count(0, target)
+            x = x.to_device(target)
+            x.sync()
+            after = jt.core._cuda_stream_dependency_count(0, target)
+            # Both compute streams precede the copy and both wait for it.
+            self.assertGreaterEqual(after - before, 4)
+            self.assertEqual(x.device_id, target)
+            np.testing.assert_array_equal(x.numpy(), values)
+
     def test_same_device_is_the_same_var(self):
         x = jt.array(np.ones(4, "float32"))
         # Until it is materialised a Var only *remembers* a device -- a host
