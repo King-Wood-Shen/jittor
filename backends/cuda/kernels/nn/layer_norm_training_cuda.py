@@ -462,3 +462,39 @@ def _supports_layer_norm_training(x, normalized_shape, weight, bias, eps):
 def _layer_norm_cuda(x, normalized_shape, weight, bias, eps):
     cls = _layer_norm_cuda_cls(int(x.shape[-1]), float(eps))
     return cls.apply(x, weight, bias)
+
+
+@lru_cache(maxsize=32)
+def _bf16_training_cls(eps):
+    from .layer_norm_cuda import _BF16_WELFORD_HEADER, _bf16_welford_affine_source
+
+    class _BF16LayerNorm(jt.Function):
+        def execute(self, x, weight, bias):
+            shape = tuple(x.shape[:-1]) + (1,)
+            y, mean, inv = jt.code(
+                [x.shape, shape, shape], [x.dtype, "float32", "float32"],
+                [x, weight, bias], cuda_header=_BF16_WELFORD_HEADER,
+                cuda_src=_bf16_welford_affine_source(1280, eps, save_stats=True))
+            self.saved = x, weight, mean, inv
+            return y
+
+        def grad(self, dy):
+            x, weight, mean, inv = self.saved
+            normalized = (x.float32() - mean) * inv
+            g = dy.float32()
+            weighted = g * weight.float32()
+            axes = tuple(range(x.ndim - 1))
+            mg = jt.mean(weighted, dims=[x.ndim - 1], keepdims=1)
+            mgx = jt.mean(weighted * normalized, dims=[x.ndim - 1], keepdims=1)
+            dx = inv * (weighted - mg - normalized * mgx)
+            dw = jt.sum(g * normalized, dims=axes) if axes else g * normalized
+            db = jt.sum(g, dims=axes) if axes else g
+            return dx.cast(x.dtype), dw.cast(weight.dtype), db.cast(weight.dtype)
+
+    return _BF16LayerNorm
+
+
+@optional_kernel("nn.layer_norm.training.bf16", ("cuda",),
+                 dtypes=("bfloat16",), supports=_supports_layer_norm_training)
+def _layer_norm_bf16_cuda(x, normalized_shape, weight, bias, eps):
+    return _bf16_training_cls(float(eps)).apply(x, weight, bias)

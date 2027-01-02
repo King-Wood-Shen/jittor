@@ -178,3 +178,34 @@ def test_cuda_bfloat16_lazy_residual_layer_norm():
             with jt.flag_scope(no_grad=no_grad):
                 np.testing.assert_array_equal(evaluate(False), reference)
     assert jt.core.backend_fallback_count() == initial
+
+
+@pytest.mark.parametrize("affine_grad", [False, True])
+def test_bf16_1280_training_gradient(affine_grad):
+    import jittor as jt
+    _cuda(jt)
+    rng = np.random.RandomState(6241)
+    values = [_bf16(rng.normal(size=shape)) for shape in ((2, 7, 1280), (1280,), (1280,))]
+    seed = _bf16(rng.normal(size=values[0].shape))
+    z, inv, expected = _reference(*values, 1e-6)
+    dy = seed.astype(np.float64)
+    weighted = dy * values[1].astype(np.float64)
+    dx = inv * (weighted - weighted.mean(-1, keepdims=True)
+                - z * (weighted * z).mean(-1, keepdims=True))
+    refs = [expected, _bf16(dx)]
+    if affine_grad:
+        refs.extend([_bf16((dy * z).sum((0, 1))), _bf16(dy.sum((0, 1)))])
+    before = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        args = [_tensor(jt, t, i == 0 or affine_grad) for i, t in enumerate(values)]
+        output = jt.nn.layer_norm(args[0], (1280,), args[1], args[2], 1e-6)
+        grads = jt.grad((output.float32() * jt.array(seed.astype(np.float32))).sum(),
+                        args if affine_grad else args[:1])
+        actual = [output, *grads]
+        assert len(actual) == len(refs)
+        for tensor, ref in zip(actual, refs):
+            tensor.sync()
+            assert tensor.location() == "device" and tensor.device_id >= 0
+            assert str(tensor.dtype).endswith("bfloat16")
+            np.testing.assert_allclose(tensor.float32().numpy(), ref, rtol=1e-2, atol=1e-2)
+    assert jt.core.backend_fallback_count() == before

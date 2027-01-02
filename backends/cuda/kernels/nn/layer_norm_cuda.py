@@ -484,8 +484,8 @@ def _affine_source(hidden, eps_value, warp):
 _BF16_WELFORD_HEADER = "struct jt_ln_bf16_state { float mean, sigma, count; };\n"
 
 @functools.lru_cache(maxsize=256)
-def _bf16_welford_affine_source(hidden, eps):
-    """BF16 affine inference, width1024/4096: FP32 Welford with explicit FMA.
+def _bf16_welford_affine_source(hidden, eps, save_stats=False):
+    """BF16 affine inference (1024/4096) and training (1280): FP32 Welford with explicit FMA.
 
     BF16 rounds differences near halfway values to different outputs when the
     statistics or affine contraction change. Keep the vec4/128-thread reduction
@@ -493,7 +493,9 @@ def _bf16_welford_affine_source(hidden, eps):
     deliberately restricted to BF16 input/affine and the verified width; the
     existing float16/float32, scalar and other-width paths are unchanged.
     """
-    assert hidden in (1024, 4096)
+    assert hidden in ((1280,) if save_stats else (1024, 4096))
+    stats_args = ", out1_type* means, out2_type* invs" if save_stats else ""
+    stats_ptrs = ", out1_p, out2_p" if save_stats else ""
     return f"""
     __device__ __forceinline__ jt_ln_bf16_state jt_ln_bf16_online(
             jt_ln_bf16_state s, float value) {{
@@ -512,7 +514,7 @@ def _bf16_welford_affine_source(hidden, eps):
                  count}};
     }}
     __global__ void jt_ln_bf16_welford(
-            in0_type* x, in1_type* weight, in2_type* bias, out0_type* y) {{
+            in0_type* x, in1_type* weight, in2_type* bias, out0_type* y{stats_args}) {{
         long long row = blockIdx.x, offset = row * {hidden};
         int lane = threadIdx.x, warp = threadIdx.y, tid = lane + 32 * warp;
         __shared__ float shared[6];
@@ -559,6 +561,7 @@ def _bf16_welford_affine_source(hidden, eps):
                 }}
                 wide[0] = m;
                 wide[1] = 1.0 / sqrt(var / {hidden} + {eps:.17g});
+                {"means[row] = float(wide[0]); invs[row] = float(wide[1]);" if save_stats else ""}
             }}
             __syncthreads();
             for (int j = tid; j < {hidden}; j += 128)
@@ -567,11 +570,12 @@ def _bf16_welford_affine_source(hidden, eps):
             return;
         }}
         float inv = rsqrtf(variance + {eps:.9g}f);
+        {"if (tid == 0) { means[row] = mean; invs[row] = inv; }" if save_stats else ""}
         for (int j = tid; j < {hidden}; j += 128) {{
             float normalized = inv * (float(x[offset + j]) - mean);
             y[offset + j] = out0_type(__fmaf_rn(float(weight[j]), normalized, float(bias[j])));
         }}
     }}
     long long rows = in0->num / {hidden};
-    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, in2_p, out0_p);
+    jt_ln_bf16_welford<<<(unsigned)rows, dim3(32, 4)>>>(in0_p, in1_p, in2_p, out0_p{stats_ptrs});
     """

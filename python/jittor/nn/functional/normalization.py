@@ -18,7 +18,7 @@ from jittor.backends.cuda.kernels.nn.batch_norm_training_cuda import (
 )
 from jittor.backends.cuda.kernels.nn.group_norm_cuda import _group_norm_cuda
 from jittor.backends.cuda.kernels.nn.layer_norm_cuda import _layer_norm_no_grad_cuda
-from jittor.backends.cuda.kernels.nn.layer_norm_training_cuda import _layer_norm_cuda
+from jittor.backends.cuda.kernels.nn.layer_norm_training_cuda import _layer_norm_cuda, _layer_norm_bf16_cuda
 
 
 @lru_cache(maxsize=128)
@@ -484,6 +484,15 @@ def layer_norm(
     # restore still wraps whichever relay ran: both return in the accumulation
     # dtype and the caller expects the input's.
     if _output_requires_grad(x, weight, bias):
+        if (tuple(normalized_shape) == (1280,) and jt.flags.amp_reg == 0
+                and not _torch_autocast_active()
+                and all(isinstance(t, jt.Var) and _jittor_dtype_name(t.dtype) == "bfloat16"
+                        for t in (x, weight, bias))
+                and dispatch_context(x, weight, bias).backend == "cuda"):
+            x.stop_fuse()
+            trained = _layer_norm_bf16_cuda(x, normalized_shape, weight, bias, eps)
+            if trained is not None:
+                return trained
         fast = _layer_norm_cuda(x, normalized_shape, weight, bias, eps)
     else:
         # Keep the existing composite statistics for other widths/scalar affine.
