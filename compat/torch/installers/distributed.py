@@ -573,6 +573,34 @@ def _all_gather_into_tensor(output_tensor, input_tensor, group=None,
     return _collective_result(output_tensor, async_op, issued=size > 1)
 
 
+def _all_to_all_single(output, input, output_split_sizes=None,
+                       input_split_sizes=None, group=None, async_op=False):
+    """Synchronous equal splits via device all-gather, in source-rank order."""
+    if async_op or output_split_sizes is not None or input_split_sizes is not None:
+        raise NotImplementedError("all_to_all_single requires synchronous implicit equal splits")
+    size = _require_supported_group(group)
+    rank = _get_rank(group)
+    shape = tuple(int(d) for d in input.shape)
+    if not 0 <= rank < size:
+        raise ValueError("rank is outside the all_to_all_single group")
+    if not shape or shape[0] % size or tuple(output.shape) != shape:
+        raise ValueError("equal splits require matching shapes and a divisible first dimension")
+    if output.dtype != input.dtype or output.device != input.device:
+        raise ValueError("all_to_all_single buffers must match in dtype and device")
+    if not output._storage_is_contiguous() or not input._storage_is_contiguous():
+        raise NotImplementedError("all_to_all_single requires contiguous buffers")
+    if size == 1:
+        _copy_tensor(output, input)
+        return
+    # Each source concatenates one equal block per destination. Keep the
+    # column addressed to this rank, without moving the payload to the host.
+    with jt.no_grad():
+        gathered = _native_all_gather_flat(input, group=group)
+        blocks = gathered.reshape((size, size, shape[0] // size) + shape[1:])
+        result = blocks[:, rank].contiguous().reshape(shape)
+        _copy_tensor(output, result)
+
+
 def _reduce_scatter_tensor(output, input, op=None, group=None, async_op=False):
     size = _require_supported_group(group, allow_subgroup=True)
     if _reduce_name(op, _ReduceOp) != "sum":
@@ -1134,6 +1162,7 @@ def _install_distributed(g, registry=None):
     dist.all_reduce = _all_reduce
     dist.all_gather = _all_gather
     dist.all_gather_into_tensor = _all_gather_into_tensor
+    dist.all_to_all_single = _all_to_all_single
     dist.reduce_scatter = _reduce_scatter
     dist.reduce_scatter_tensor = _reduce_scatter_tensor
     dist.broadcast = _broadcast
@@ -1375,6 +1404,9 @@ def _install_distributed(g, registry=None):
         Fidelity.APPROXIMATE,
         "Reuses native ProcessGroup, store and collective owners; group, reduction "
         "and backend capability limits and existing Work semantics apply")
+    register_api_bindings(dist, "torch.distributed", ("all_to_all_single",),
+        Fidelity.APPROXIMATE,
+        "Synchronous implicit equal splits for contiguous WORLD and singleton buffers")
     register_api_bindings(dist, "torch.distributed", ("GradBucket",),
         Fidelity.UNIMPLEMENTED, "Importable type; construction refuses unavailable native DDP buckets")
     register_api_bindings(dist, "torch.distributed",

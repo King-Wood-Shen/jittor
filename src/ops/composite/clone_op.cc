@@ -38,10 +38,24 @@ void CloneOp::infer_shape() {
     y->share_with(x);
 }
 
+static VarPtr detached_value(Var* x) {
+    if (!x->flag(VarFlags::_meta_storage))
+        return make_detached_clone(x, true);
+    // A meta leaf has no storage to share. In particular, start_grad()
+    // detaches under an enabled grad scope during empty model construction.
+    VarPtr y(x->shape, x->dtype());
+    y->set_flag(VarFlags::_meta_storage);
+    y->storage_strides = x->storage_strides;
+    if (x->name.ptr)
+        y->name = x->name;
+    y->finish_pending_liveness();
+    return y;
+}
+
 VarPtr detach(Var* x) {
     // A stopped producer does not observe or reconnect its input's history.
     // Mark it before Op::init, while ordinary clone keeps its recorded path.
-    auto y = make_detached_clone(x, true);
+    auto y = detached_value(x);
     if (!x->autograd_alias) {
         x->autograd_alias = std::make_shared<AutogradAliasState>();
         x->autograd_alias->own_requires_grad = !x->is_stop_grad()
