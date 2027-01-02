@@ -318,8 +318,109 @@ def _supports(x, weight, bias, *args, allow_grad=False, **kwargs):
     return rows * int(weight.shape[0]) * int(weight.shape[1]) >= (1 << 18)
 
 
+_LATE_HEADER = r"""
+#include <cuda_bf16.h>
+// Keep the last partial product and both additions in FP32. The BF16
+// epilogue on CUDA 12 can round D before adding the bias.
+__global__ static void jt_lt_finish_bias(__nv_bfloat16* out, const float* tail,
+                                         const __nv_bfloat16* bias, size_t count, int cols) {
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) {
+        float sum = __fadd_rn(__bfloat162float(out[i]), tail[i]);
+        out[i] = __float2bfloat16_rn(__fadd_rn(sum, __bfloat162float(bias[i % cols])));
+    }
+}
+"""
+
+
+# CUDA 12 Lt may apply the bias to the first BF16 split. Accumulate the
+# same K ranges into D and attach the bias epilogue to the final range.
+_LATE_BIAS = r"""
+    auto late_bias = [&]() -> bool {
+        if (!native_bias || !choice.usable) return false;
+        int id = -1, splits = 0, reduction = 0;
+        size_t got = 0;
+        auto attr = [&](cublasLtMatmulAlgoConfigAttributes_t key, int* value) {
+            return cublasLtMatmulAlgoConfigGetAttribute(
+                &choice.algo, key, value, sizeof(int), &got) == CUBLAS_STATUS_SUCCESS;
+        };
+        if (!attr(CUBLASLT_ALGO_CONFIG_ID, &id) || id != 21 ||
+            !attr(CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &splits) ||
+            (splits != 3 && splits != 4) ||
+            !attr(CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME, &reduction) ||
+            reduction != CUBLASLT_REDUCTION_SCHEME_INPLACE) return false;
+
+        // The inner dimension is tiled in groups of 32 elements.
+        const int width = ((cin + 32*splits - 1) / (32*splits)) * 32;
+        struct Plan {
+            cublasLtMatrixLayout_t a[2] = {}, b[2] = {};
+            cublasLtMatmulDesc_t plain = nullptr;
+            cublasLtMatrixLayout_t fp32 = nullptr;
+            cublasLtMatmulPreference_t pref = nullptr;
+            cublasLtMatmulAlgo_t algo;
+            ~Plan() {
+                if (plain) cublasLtMatmulDescDestroy(plain);
+                if (fp32) cublasLtMatrixLayoutDestroy(fp32);
+                if (pref) cublasLtMatmulPreferenceDestroy(pref);
+                for (int i=0; i<2; ++i) {
+                    if (a[i]) cublasLtMatrixLayoutDestroy(a[i]);
+                    if (b[i]) cublasLtMatrixLayoutDestroy(b[i]);
+                }
+            }
+        } plan;
+        plan.algo = choice.algo;
+        const uint32_t zero = 0;
+        const uint32_t none = CUBLASLT_REDUCTION_SCHEME_NONE;
+        if (cublasLtMatmulAlgoConfigSetAttribute(&plan.algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM,
+                &zero, sizeof(zero)) != CUBLAS_STATUS_SUCCESS ||
+            cublasLtMatmulAlgoConfigSetAttribute(&plan.algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME,
+                &none, sizeof(none)) != CUBLAS_STATUS_SUCCESS) return false;
+        checkCudaErrors(cublasLtMatmulDescCreate(&plan.plain, compute, CUDA_R_32F));
+        cublasOperation_t ta = CUBLAS_OP_T;
+        checkCudaErrors(cublasLtMatmulDescSetAttribute(plan.plain, CUBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof(ta)));
+        // Check both layouts before writing D. Unsupported algorithms keep
+        // the original dispatch and never consume a partial result.
+        for (int i=0; i<2; ++i) {
+            const int k = i ? cin - width*(splits-1) : width;
+            checkCudaErrors(cublasLtMatrixLayoutCreate(&plan.a[i], CUDA_R_16BF, k, cout, cin));
+            checkCudaErrors(cublasLtMatrixLayoutCreate(&plan.b[i], CUDA_R_16BF, k, rows, cin));
+        }
+        cublasLtMatmulHeuristicResult_t result = {};
+        if (cublasLtMatmulAlgoCheck(lt, plan.plain, plan.a[0], plan.b[0], lc, lc,
+                &plan.algo, &result) != CUBLAS_STATUS_SUCCESS ||
+            result.state != CUBLAS_STATUS_SUCCESS || result.workspaceSize) return false;
+        checkCudaErrors(cublasLtMatrixLayoutCreate(&plan.fp32, CUDA_R_32F, cout, rows, cout));
+        checkCudaErrors(cublasLtMatmulPreferenceCreate(&plan.pref));
+        jittor::cublaslt_bf16_reduction_preference(plan.pref, jittor::BF16_NO_SPLIT_K);
+        int count = 0;
+        if (cublasLtMatmulAlgoGetHeuristic(lt, plan.plain, plan.a[1], plan.b[1],
+                plan.fp32, plan.fp32, plan.pref, 1, &result, &count) != CUBLAS_STATUS_SUCCESS ||
+            !count || result.state != CUBLAS_STATUS_SUCCESS || result.workspaceSize) return false;
+        size_t elements = size_t(rows)*cout;
+        JtLtWorkspace tail(elements*sizeof(float));
+        if (!tail.ptr) return false;
+        for (int part=0; part<splits-1; ++part) {
+            const float accumulate = part ? 1.0f : 0.0f;
+            checkCudaErrors(cublasLtMatmul(lt, plan.plain, &alpha,
+                in1_p + part*width, plan.a[0], in0_p + part*width, plan.b[0], &accumulate,
+                out0_p, lc, out0_p, lc, &plan.algo, nullptr, 0, cudaStreamPerThread));
+        }
+        int start = (splits-1)*width;
+        checkCudaErrors(cublasLtMatmul(lt, plan.plain, &alpha, in1_p+start, plan.a[1],
+            in0_p+start, plan.b[1], &beta, tail.ptr, plan.fp32, tail.ptr, plan.fp32,
+            &result.algo, nullptr, 0, cudaStreamPerThread));
+        jt_lt_finish_bias<<<(elements+255)/256,256,0,cudaStreamPerThread>>>(
+            reinterpret_cast<__nv_bfloat16*>(out0_p), static_cast<float*>(tail.ptr),
+            reinterpret_cast<const __nv_bfloat16*>(in2_p), elements, cout);
+        checkCudaErrors(cudaGetLastError());
+        return true;
+    };
+    if (!late_bias())
+"""
+
+
 @functools.lru_cache(maxsize=256)
-def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
+def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False, late_bias=False):
     # The one place the element type enters the kernel. The accumulate is
     # float32 for both -- `cublas_gemm_mode`'s choice for float16 -- so alpha
     # and beta stay floats either way.
@@ -542,6 +643,7 @@ def _source(rows, cin, cout, dtype, has_bias=True, weight_adjoint_layout=False):
         fflush(stderr);
     }}
 
+    { _LATE_BIAS if late_bias else "" }
     if (choice.usable) {{
         JtLtWorkspace workspace(choice.workspace);
         checkCudaErrors(cublasLtMatmul(lt, op, &alpha, in1_p, la, in0_p, lb, &beta,
@@ -1133,6 +1235,12 @@ def _lt_linear_forward(x, weight, bias):
     # second-guesses the dtype. Under an autocast scope that is float16 for all
     # three; with no scope it is float32 and the casts are no-ops.
     dtype = compute_dtype_name(x, weight)
+    late_bias = (
+        cin == cout == 3584 and dtype == "bfloat16"
+        and os.environ.get("JT_BF16_LATE_BIAS_3584") == "1"
+        and not weight.requires_grad and not bias.requires_grad
+        and all(_jittor_dtype_name(v.dtype) == dtype for v in (x, weight, bias))
+    )
     if _jittor_dtype_name(x.dtype) != dtype:
         x = x.cast(dtype)
     if _jittor_dtype_name(weight.dtype) != dtype:
@@ -1140,7 +1248,8 @@ def _lt_linear_forward(x, weight, bias):
     if _jittor_dtype_name(bias.dtype) != dtype:
         bias = bias.cast(dtype)
     return jt.code(shape[:-1] + [cout], dtype, [x, weight, bias],
-                   cuda_header=_HEADER, cuda_src=_source(rows, cin, cout, dtype))
+                   cuda_header=_HEADER + (_LATE_HEADER if late_bias else ""),
+                   cuda_src=_source(rows, cin, cout, dtype, late_bias=late_bias))
 
 
 __all__ = ["lt_linear_cuda", "lt_linear_biasless_cuda", "lt_linear_train_cuda", "lt_linear_wgrad_cuda",
