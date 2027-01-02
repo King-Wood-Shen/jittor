@@ -47,6 +47,22 @@ class Conv3d(jt.Module):
     padding_mode = 'zeros'
 
     def __init__(self, in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1, bias=True, padding_mode='zeros'):
+        self._init_conv3d_options(in_channels, out_channels, kernel_size, stride,
+                                  padding, dilation, groups, bias, padding_mode)
+        Kh, Kw, Kd = self.kernel_size
+        self.weight = jt.nn.init.invariant_uniform([out_channels, in_channels//groups, Kh, Kw, Kd], dtype="float")
+        if bias:
+            fan=1
+            for i in self.weight.shape[1:]:
+                fan *= i
+            bound = 1 / math.sqrt(fan)
+            self.bias = jt.nn.init.uniform([out_channels], dtype="float", low=-bound, high=bound)
+        else:
+            self.bias = None
+
+    def _init_conv3d_options(self, in_channels, out_channels, kernel_size, stride=1,
+                             padding=0, dilation=1, groups=1, bias=True, padding_mode='zeros'):
+        """Validate and store convolution metadata before parameter allocation."""
         _check_padding_options(padding, padding_mode, _triple(stride))
         self.padding_mode = padding_mode
         self.in_channels = in_channels
@@ -68,20 +84,7 @@ class Conv3d(jt.Module):
             raise ValueError("groups must be a positive integer")
         assert in_channels % groups == 0, 'in_channels must be divisible by groups'
         assert out_channels % groups == 0, 'out_channels must be divisible by groups'
-        Kh, Kw, Kd = self.kernel_size
-        self.groups = groups
-        assert in_channels % groups == 0, 'in_channels must be divisible by groups'
-        assert out_channels % groups == 0, 'out_channels must be divisible by groups'
-
-        self.weight = jt.nn.init.invariant_uniform([out_channels, in_channels//groups, Kh, Kw, Kd], dtype="float")
-        if bias:
-            fan=1
-            for i in self.weight.shape[1:]:
-                fan *= i
-            bound = 1 / math.sqrt(fan)
-            self.bias = jt.nn.init.uniform([out_channels], dtype="float", low=-bound, high=bound)
-        else:
-            self.bias = None
+        return bias
 
     def execute(self, x):
         if self.padding_mode != 'zeros':

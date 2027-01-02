@@ -812,6 +812,20 @@ def conv1d_init(self, *args, device=None, dtype=None, **kwargs):
 def conv3d_init(self, *args, device=None, dtype=None, **kwargs):
     """Consume frontend placement/dtype absent from the native initializer."""
     context = get_install_context(jt)
+    from ...factory_placement import _factory_device, _is_meta_device
+    placement = _factory_device(device)
+    if _is_meta_device(placement):
+        # Constructing real weights and moving them to meta consumes RNG
+        # before checkpoint loading and shifts every later adapter draw.
+        target = context.target_namespace
+        target.nn.Module.__init__(self)
+        bias = self._init_conv3d_options(*args, **kwargs)
+        shape = (self.out_channels, self.in_channels // self.groups, *self.kernel_size)
+        def parameter(size):
+            return target.nn.Parameter(target.empty(size, device=placement, dtype=dtype))
+        self.register_parameter("weight", parameter(shape))
+        self.register_parameter("bias", parameter((self.out_channels,)) if bias else None)
+        return
     native_init = context.state["nn_extra_native"]["native_conv3d_init"]
     native_init(self, *args, **kwargs)
     target_dtype = dtype if dtype is not None else context.target_namespace.get_default_dtype()
