@@ -849,7 +849,12 @@ def _module_replace_vars(self, convert, recurse=True):
                     continue
                 identity = id(value)
                 if identity not in converted:
-                    replacement = convert(value)
+                    if (role != "parameter"
+                            and isinstance(convert, _functools.partial)
+                            and convert.func is _module_to_conversion):
+                        replacement = convert(value, buffer=True)
+                    else:
+                        replacement = convert(value)
                     if role == "parameter":
                         if (replacement is not value
                                 and not getattr(replacement, "_jittor_torch_meta", False)
@@ -958,7 +963,7 @@ def _module_replace_vars(self, convert, recurse=True):
                     container[name] = new_value
     return self
 
-def _module_to_conversion(ds, dev, copy, v):
+def _module_to_conversion(ds, dev, copy, v, *, buffer=False):
     """Convert one Var for ``_module_to``: dtype cast, then residency.
 
     Split out of ``_module_to`` so this file holds no closures; ``_module_to``
@@ -1009,7 +1014,11 @@ def _module_to_conversion(ds, dev, copy, v):
     if _device_is_cpu(dev):
         out = _make_cpu_resident(out, inplace=(out is v))
     elif _device_is_cuda(dev):
-        out = _make_cuda_resident(out, force=True, inplace=(out is v))
+        # Module.to replaces buffers, and a view must not write a CUDA
+        # result into its CPU base. The module conversion memo preserves
+        # aliases of the same registered buffer across submodules.
+        buffer_view = buffer and v._view_base_object() is not None
+        out = _make_cuda_resident(out, force=True, inplace=(out is v and not buffer_view))
         # A bare .to("cuda")/.cuda() is the *current* device, as in torch --
         # `model_on_cuda1.cuda()` with current_device()==0 lands on cuda:0.
         # This used to fall back to the parameter's own device, which kept the
