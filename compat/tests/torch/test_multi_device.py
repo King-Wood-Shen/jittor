@@ -431,6 +431,38 @@ class TestMultiDeviceFacade(_Case):
         self.assertEqual(layer.weight.device.index, 1)
         self.assertEqual(layer.weight.dtype, torch.float16)
 
+    def test_adamw_interleaved_cuda_parameters(self):
+        """Each parameter and both moments must match a device-local optimizer."""
+        def tensor(index, value):
+            return torch.tensor([value, -value], device=f"cuda:{index}", dtype=torch.float32)
+
+        def optimizer(params):
+            return torch.optim.AdamW(params, lr=0.01, weight_decay=0.03)
+
+        for devices in ((0, 1, 0), (1, 0, 1)):
+            def parameters():
+                return [torch.nn.Parameter(tensor(d, i + 1.)) for i, d in enumerate(devices)]
+
+            mixed, local = parameters(), parameters()
+            combined = optimizer(mixed)
+            references = [optimizer([p]) for p in local]
+            for step in (1, 2):
+                for i, device in enumerate(devices):
+                    for param in (mixed[i], local[i]):
+                        param.grad = tensor(device, 0.25 * (i + step))
+                for opt in [combined] + references:
+                    opt.step()
+                group = combined.param_groups[0]
+                for i, device in enumerate(devices):
+                    reference = references[i].param_groups[0]
+                    self.assertEqual(group["_torch_steps"][i], step)
+                    for key in ("params", "m", "values"):
+                        actual, expected = group[key][i], reference[key][0]
+                        self.assertEqual(actual.device.index, device)
+                        np.testing.assert_array_equal(actual.detach().cpu().numpy(),
+                                                      expected.detach().cpu().numpy())
+                    self.assertLess(mixed[i].detach().cpu().numpy()[0], i + 1.)
+
     def test_an_optimizer_survives_the_module_moving_under_it(self):
         """torch's Module.to is in place, so the optimizer keeps its objects.
 

@@ -89,7 +89,7 @@ def _adam_step(self, loss, retain_graph, closure, kwargs, decoupled_weight_decay
         # alias sent CUDA into the Ascend-only path, where the native
         # `fused_adamw` operator aborts with "only available through a mapped
         # backend" -- reachable from plain `torch.optim.AdamW(..., fused=True)`.
-        fused_impl = None
+        launches = []
         # torch's AdamW is a multi-tensor kernel unless told otherwise: its
         # default (fused=None, foreach=None) takes the foreach path on CUDA.
         # So the fused list update is taken unless the caller turned both
@@ -99,6 +99,7 @@ def _adam_step(self, loss, retain_graph, closure, kwargs, decoupled_weight_decay
                       and (fused is True or pg.get("foreach") is not False)
                       and not pg.get("amsgrad") and not pg.get("maximize"))
         active = []
+        indices = []
         if want_fused:
             for i, (p, g, v, m) in enumerate(zip(
                     pg["params"], grads, pg["values"], pg["m"])):
@@ -106,41 +107,55 @@ def _adam_step(self, loss, retain_graph, closure, kwargs, decoupled_weight_decay
                         or list(g.shape) != list(p.shape):
                     continue
                 active.append((p, m, v, g, int(param_steps[i])))
+                indices.append(i)
             if active:
                 from jittor._runtime.dispatch import select_kernel
-                fused_impl = select_kernel("optim.adamw_fused", active)
-        if fused_impl is not None:
-            stepped = []
-            for i, (p, g, v, m) in enumerate(zip(
-                    pg["params"], grads, pg["values"], pg["m"])):
-                if not p.requires_grad or not isinstance(g, jt.Var) \
-                        or list(g.shape) != list(p.shape):
-                    continue
-                param_steps[i] = int(param_steps[i]) + 1
-                stepped.append(i)
-            # Explicit fused AdamW and the default foreach update use
-            # different rounding for decoupled weight decay.
-            decay_options = {}
-            if fused is True and getattr(fused_impl, "supports_subtractive_decay", False):
-                decay_options["subtract_decay"] = True
-            lr_arg = lr
-            if step_capture.active():   # a replay advances these without step()
-                lr_arg = step_capture.live_fused_update(
-                    fused_impl, lr, param_steps, stepped, lambda g=pg: g.get("lr", self.lr),
-                    lambda g=pg: (tuple(g.get("betas", self.betas)),
-                                  g.get("weight_decay", self.weight_decay), g.get("eps", self.eps),
-                                  g.get("fused", getattr(self, "fused", None))),
-                    self.__dict__.get("_amp_found_inf"), self)
-            updates = fused_impl(
-                active, lr_arg, b0, b1, weight_decay, eps, **decay_options)
-            with _optimizer_write_scope():
-                for (p, m, v, _, _), (new_p, new_m, new_v) in zip(
-                        active, updates):  # fused_adamw keeps each input's dtype
-                    _update_preserve_dtype(p, new_p)
-                    _update_preserve_dtype(m, new_m)
-                    _update_preserve_dtype(v, new_v)
-                    if p.is_stop_grad():
-                        p.start_grad()
+                # A fused launch must contain only tensors on one device.
+                # Keep original parameter indices for step counters and replay.
+                buckets = {}
+                for index, entry in zip(indices, active):
+                    param = entry[0]
+                    key = param.device_id if param.is_cuda else None
+                    rows, slots = buckets.setdefault(key, ([], []))
+                    rows.append(entry)
+                    slots.append(index)
+                for rows, slots in buckets.values():
+                    impl = select_kernel("optim.adamw_fused", rows)
+                    if impl is None:
+                        launches.clear()
+                        break
+                    launches.append((impl, rows, slots))
+        if launches:
+            from contextlib import nullcontext
+            from jittor._core.var import device_scope_like
+            for fused_impl, active, stepped in launches:
+                for i in stepped:
+                    param_steps[i] = int(param_steps[i]) + 1
+                scope = device_scope_like(active[0][0]) if len(launches) > 1 else nullcontext()
+                with scope:
+                    # Explicit fused AdamW and the default foreach update use
+                    # different rounding for decoupled weight decay.
+                    decay_options = {}
+                    if fused is True and getattr(fused_impl, "supports_subtractive_decay", False):
+                        decay_options["subtract_decay"] = True
+                    lr_arg = lr
+                    if step_capture.active():   # a replay advances these without step()
+                        lr_arg = step_capture.live_fused_update(
+                            fused_impl, lr, param_steps, stepped, lambda g=pg: g.get("lr", self.lr),
+                            lambda g=pg: (tuple(g.get("betas", self.betas)),
+                                          g.get("weight_decay", self.weight_decay), g.get("eps", self.eps),
+                                          g.get("fused", getattr(self, "fused", None))),
+                            self.__dict__.get("_amp_found_inf"), self)
+                    updates = fused_impl(
+                        active, lr_arg, b0, b1, weight_decay, eps, **decay_options)
+                    with _optimizer_write_scope():
+                        for (p, m, v, _, _), (new_p, new_m, new_v) in zip(
+                                active, updates):  # fused_adamw keeps each input's dtype
+                            _update_preserve_dtype(p, new_p)
+                            _update_preserve_dtype(m, new_m)
+                            _update_preserve_dtype(v, new_v)
+                            if p.is_stop_grad():
+                                p.start_grad()
             continue
         step_capture.refuse("the per-parameter Adam update bakes its step count in")
         with _optimizer_write_scope():
