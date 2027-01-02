@@ -222,6 +222,20 @@ class TestDeviceObject(_Case):
 class TestMultiDeviceFacade(_Case):
     min_devices = 2
 
+    def test_clip_l2_combines_local_device_subtotals(self):
+        from jittor.compat.torch.grad import _clip_grad_norm_device
+
+        for first, second in ((0, 1), (1, 0)):
+            values = [3., 4., 12.]
+            devices = [first, second, first]
+            grads = [torch.tensor([v], device=f"cuda:{i}", dtype=torch.float32)
+                     for v, i in zip(values, devices)]
+            total = _clip_grad_norm_device(grads, 2.5)
+            self.assertEqual(total.item(), 13.)
+            self.assertEqual([g.device.index for g in grads], devices)
+            np.testing.assert_allclose([g.item() for g in grads],
+                                       np.asarray(values) * 2.5 / (13. + 1e-6), atol=1e-6)
+
     def test_set_device_places_new_tensors(self):
         torch.cuda.set_device(1)
         try:

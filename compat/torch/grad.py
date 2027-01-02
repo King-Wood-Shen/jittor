@@ -194,6 +194,31 @@ def _clip_grads_with_norm_device(grads, max_norm, total_norm):
         g.update(g * coef.cast(_jittor_dtype_name(g.dtype)))
 
 
+def _clip_local_cuda_l2(groups, max_norm, error_if_nonfinite):
+    """Combine squared norms across local GPUs before taking one square root."""
+    from jittor._core.var import device_scope_like
+
+    first = next(iter(groups))
+    partials = []
+    for index, group in groups.items():
+        with device_scope_like(group[0]):
+            squares = []
+            for grad in group:
+                value = grad.cast("float32")
+                squares.append((value * value).sum().reshape((1,)))
+            subtotal = jt.concat(squares).sum() if len(squares) > 1 else squares[0].sum()
+            partials.append(subtotal if index == first else subtotal.to_device(first))
+    with device_scope_like(groups[first][0]):
+        total = jt.sqrt(jt.concat([part.reshape((1,)) for part in partials]).sum())
+        if error_if_nonfinite and not np.isfinite(float(total.item())):
+            raise RuntimeError("The total norm for gradients is non-finite")
+    for index, group in groups.items():
+        with device_scope_like(group[0]):
+            local = total if index == first else total.to_device(index)
+            _clip_grads_with_norm_device(group, max_norm, local)
+    return total
+
+
 def _clip_grad_norm_device(grads, max_norm, norm_type=2.0,
                            error_if_nonfinite=False, shard_reduce=False):
     """Clip a list of gradient Vars without a host-side coefficient branch.
@@ -205,6 +230,16 @@ def _clip_grad_norm_device(grads, max_norm, norm_type=2.0,
     the per-step D2H sync previously caused by ``total.item()``.
     """
     grads = [g for g in grads if isinstance(g, jt.Var)]
+    if not shard_reduce and float(norm_type) == 2.0 and len(grads) > 1:
+        groups = {}
+        for grad in grads:
+            if (not grad.is_cuda or int(grad.device_id) < 0 or not grad.numel()
+                    or _jittor_dtype_name(grad.dtype) not in ("float16", "bfloat16", "float32")):
+                break
+            groups.setdefault(int(grad.device_id), []).append(grad)
+        else:
+            if len(groups) > 1:
+                return _clip_local_cuda_l2(groups, max_norm, error_if_nonfinite)
     total = _get_total_norm_device(grads, norm_type, error_if_nonfinite,
                                    shard_reduce=shard_reduce)
     _clip_grads_with_norm_device(grads, max_norm, total)
