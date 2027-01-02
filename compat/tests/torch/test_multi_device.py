@@ -283,6 +283,31 @@ class TestMultiDeviceFacade(_Case):
         d = torch.arange(3, dtype=torch.float32).to(other)
         self.assertEqual(d.device.index, 1)
 
+    def test_checkpoint_preserves_buffer_device_across_placement_scopes(self):
+        from jittor.autograd._checkpoint_capture import Capture
+        from jittor._core.var import placement_scope_like
+
+        for target in (1, 0):
+            module = torch.nn.Module()
+            peer = torch.ones(3, device=f"cuda:{1 - target}")
+            source = torch.ones(3, device=f"cuda:{target}", dtype=torch.float32)
+            source.sync()
+            module.register_buffer("running", source)
+            capture = Capture(module, (), {})
+            with torch.cuda.device(1 - target), placement_scope_like(peer):
+                capture.prepare_buffers()
+                snapshot = capture.buffers[source.id]
+                with capture.replay(capture.values):
+                    replay = module.running
+                    replay.sync()
+                    copies = (source, snapshot, replay)
+                    self.assertEqual(len({t.data_ptr() for t in copies}), 3)
+                    for tensor in copies:
+                        self.assertEqual(tensor.device.index, target)
+                        self.assertEqual(tensor.dtype, torch.float32)
+                        self.assertEqual(tensor.numpy().tolist(), [1., 1., 1.])
+                self.assertIs(module.running, source)
+
     def test_device_contexts(self):
         with torch.cuda.device(1):
             self.assertEqual(torch.cuda.current_device(), 1)
