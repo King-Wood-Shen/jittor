@@ -618,6 +618,17 @@ void commit_tensor_to_pyvar(void* obj, const Tensor& t) {
         stat_add_if(collect_stats, torch_ext_stats().mutable_commit_bytes,
                     (long long)t.numel() * t.element_size());
     jittor::VarHolder* dst = jittor::from_py_object<jittor::VarHolder*>(pyobj);
+    if (pyvar_flag(obj, "_jittor_torch_ext_cpu_storage_borrow")) {
+        // The synchronous operation already wrote into the borrowed allocation.
+        // This runs in a type caster destructor. Signal a contract violation
+        // to the enclosing Python context without throwing from a destructor.
+        if (t._vh() != dst || !dst->var || !t.is_cpu()) {
+            if (PyObject_SetAttrString(pyobj, "_jittor_torch_ext_cpu_storage_borrow",
+                                       Py_False) < 0)
+                PyErr_WriteUnraisable(pyobj);
+        }
+        return;
+    }
     Tensor settled = t.clone();
     jittor::VarHolder* src = settled._vh();
     if (!src || !src->var || dst->var == src->var)

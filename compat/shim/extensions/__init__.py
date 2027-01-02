@@ -33,7 +33,13 @@ def borrow_cpu_extension_storage(*, read=(), write=()):
         for tensor in borrowed.values():
             saved.append((tensor, getattr(tensor, _CPU_STORAGE_BORROW, _MISSING)))
             setattr(tensor, _CPU_STORAGE_BORROW, True)
+        pointers = {key: tensor.data_ptr() for key, tensor in borrowed.items()}
         yield
+        for key, tensor in borrowed.items():
+            if (getattr(tensor, _CPU_STORAGE_BORROW, None) is not True
+                    or not tensor.is_cpu or not tensor.is_contiguous()
+                    or tensor.data_ptr() != pointers[key]):
+                raise RuntimeError("CPU extension changed borrowed tensor or storage")
     finally:
         for tensor, previous in reversed(saved):
             if previous is _MISSING:
