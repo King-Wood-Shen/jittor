@@ -149,3 +149,32 @@ def test_cuda_bfloat16_layer_norm_linear_loss_mixed_hvp():
             first = actual.copy()
         assert np.any(first != 0)
     assert jt.core.backend_fallback_count() == initial
+
+
+def test_cuda_bfloat16_lazy_residual_layer_norm():
+    import jittor as jt
+    _cuda(jt)
+    rng = np.random.RandomState(417)
+    width = 1280
+    initial = jt.core.backend_fallback_count()
+    with jt.flag_scope(use_cuda=1, amp_reg=0):
+        a, b = [_tensor(jt, _bf16(rng.normal(size=(256, width))), False)
+                for _ in range(2)]
+        w = _tensor(jt, _bf16(rng.uniform(0.5, 1.5, width)), False)
+        bias = _tensor(jt, _bf16(rng.normal(0, 0.02, width)), False)
+
+        def evaluate(materialize):
+            residual = a + b
+            if materialize:
+                residual.sync()
+            result = jt.nn.layer_norm(residual, (width,), w, bias, 1e-6)
+            result.sync()
+            assert result.location() == 'device' and result.device_id >= 0
+            return result.float32().numpy().copy()
+
+        reference = evaluate(True)
+        assert np.isfinite(reference).all()
+        for no_grad in (1, 0, 1):
+            with jt.flag_scope(no_grad=no_grad):
+                np.testing.assert_array_equal(evaluate(False), reference)
+    assert jt.core.backend_fallback_count() == initial

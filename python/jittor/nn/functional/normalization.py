@@ -520,5 +520,10 @@ def layer_norm(
     cuda_bf16_statistics = (
         backend == "cuda" and _jittor_dtype_name(x.dtype) == "bfloat16"
         and jt.flags.amp_reg == 0 and not _torch_autocast_active())
+    if cuda_bf16_statistics:
+        # A lazy residual must round to BF16 before the FP32 statistics.
+        # Otherwise fusing its producer into the reduction can give the same
+        # BF16 input different results under no_grad. Keep execution async.
+        x.stop_fuse()
     xhat = _ln_normalize(x, dims, eps, cuda_bf16_statistics)
     return _restore_half_dtype(xhat * weight + bias, x)
