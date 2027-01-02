@@ -339,6 +339,12 @@ def _copy_detached_storage(self, value):
 
 def _ip(self, value, preserve_storage=False):
     self._check_inplace_autograd()
+    # A wider intermediate must round to the destination dtype before
+    # storage is updated, including holders with detached aliases.
+    if (preserve_storage and isinstance(value, _NativeVar)
+            and _jittor_dtype_name(self.dtype) == "float16"
+            and _jittor_dtype_name(value.dtype) == "float32"):
+        value = value.cast("float16")
     if preserve_storage or getattr(self, "_torch_data_owner", None) is not None:
         if self.requires_grad and not _owner.jt.flags.no_grad:
             if self.is_leaf:
@@ -1722,13 +1728,15 @@ def _true_division(self, other, opname):
         # UNet2D step on a part whose double rate is 1/64.
         calc_dt = "float32" if src_dt in ("float16", "bfloat16") else tgt
         a = self if src_dt == calc_dt else self.cast(calc_dt)
-        if sd.startswith("float") or isinstance(other, _owner.np.generic):
+        integer_reverse = (opname == "__rtruediv__" and type(other) is int
+                           and src_dt == "float32")
+        if integer_reverse or sd.startswith("float") or isinstance(other, _owner.np.generic):
             with _owner.jt.no_grad():
                 b = _owner.jt.array(other, dtype=calc_dt)
         else:
             b = other
         if (opname == "__rtruediv__" and src_dt in ("float32", "float64")
-                and sd.startswith("float")):
+                and (sd.startswith("float") or integer_reverse)):
             # torch answers `pyfloat / t` as `t_dtype(scalar) * (1 / t)`, not
             # as a division: over 20000 values that form matches it bit for
             # bit in both float32 and float64 (0 differ) while an IEEE
@@ -1905,6 +1913,8 @@ def _tensor_truediv(self, other):
 
 
 def _tensor_rtruediv(self, other):
+    if type(other) is int and _jittor_dtype_name(self.dtype) == "float32":
+        return _true_division(self, other, '__rtruediv__')
     fast = _FAST_BINARY
     if fast is not None:
         out = fast(self, other, 7)
