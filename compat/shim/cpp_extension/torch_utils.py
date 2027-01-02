@@ -10,11 +10,27 @@ implementations for PyTorch-style CUDA extensions such as 3DGS' rasterizer.
 """
 import importlib.util
 import os
+import subprocess
 import sys
 import types
 import hashlib
 from ...diagnostics import EXPECTED, swallowed
 from ...transaction import runtime_hook, TransactionConflict
+
+
+def is_ninja_available():
+    """Check that the Ninja executable on PATH can actually run."""
+    try:
+        subprocess.run(["ninja", "--version"], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return True
+
+
+def verify_ninja_availability():
+    if not is_ninja_available():
+        raise RuntimeError("Ninja is required to load C++ extensions")
 
 
 def _jt_cpp_build_cfg():
@@ -299,6 +315,8 @@ def make_cpp_extension_module():
     mod.BuildExtension = BuildExtension
     mod.CUDAExtension = CUDAExtension
     mod.CppExtension = CppExtension
+    mod.is_ninja_available = is_ninja_available
+    mod.verify_ninja_availability = verify_ninja_availability
     mod.load = load
     mod.load_inline = load_inline
     mod.include_paths = include_paths
